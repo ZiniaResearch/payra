@@ -1,5 +1,5 @@
 import { RiEditLine, RiSearchLine } from "@remixicon/react";
-import { useQuery } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
 import {
 	type Dispatch,
 	type KeyboardEvent,
@@ -44,7 +44,6 @@ import {
 	useSaveRecipient,
 	useUpdateRecipient,
 } from "./mutations";
-import { savedRecipientsQueryOptions } from "./queries";
 import {
 	compactRecipientPhone,
 	localRecipientPhone,
@@ -189,10 +188,12 @@ function SelectedRecipientChip({
 
 interface ScheduleRecipientsProps {
 	readonly sessionId: string;
+	readonly savedRecipients: UseQueryResult<SavedRecipient[]>;
 	readonly selectedRecipients: ReadonlySet<RecipientId>;
 	readonly setSelectedRecipients: Dispatch<
 		SetStateAction<ReadonlySet<RecipientId>>
 	>;
+	readonly suggestedQuery?: string;
 }
 
 type RecipientEditor =
@@ -207,10 +208,11 @@ type RecipientDeletion = {
 /** Searches and saves contacts, and edits the schedule draft's selection. */
 export function ScheduleRecipients({
 	sessionId,
+	savedRecipients,
 	selectedRecipients,
 	setSelectedRecipients,
+	suggestedQuery,
 }: ScheduleRecipientsProps) {
-	const savedRecipients = useQuery(savedRecipientsQueryOptions(sessionId));
 	const saveRecipient = useSaveRecipient(sessionId);
 	const updateRecipient = useUpdateRecipient(sessionId);
 	const deleteRecipient = useDeleteRecipient(sessionId, removeFromSelection);
@@ -257,7 +259,8 @@ export function ScheduleRecipients({
 	const saveError = editorError
 		? recipientErrorMessage(editorError, "save")
 		: undefined;
-	const [query, setQuery] = useState("");
+	const [enteredQuery, setQuery] = useState<string>();
+	const query = enteredQuery ?? suggestedQuery ?? "";
 	const [requestedPage, setPage] = useState(1);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);

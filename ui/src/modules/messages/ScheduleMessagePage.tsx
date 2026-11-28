@@ -1,15 +1,21 @@
 import { RiErrorWarningLine } from "@remixicon/react";
-import { useIsMutating } from "@tanstack/react-query";
-import { getRouteApi } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
+import { getRouteApi, useLocation, useNavigate } from "@tanstack/react-router";
+import { type SetStateAction, useRef, useState } from "react";
 import { Button } from "@/components/base/buttons/button";
 import { Divider } from "@/components/base/divider/divider";
 import { SpinnerGlyph } from "@/components/base/spinner/spinner";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { toast } from "@/components/base/toast/toast";
 import { cx } from "@/utils/cx";
+import type { MessageJob } from "./message-job-list";
 import { savedRecipientChangeKey, useScheduleSms } from "./mutations";
-import type { RecipientId } from "./recipient";
+import { rescheduleDraftKey, savedRecipientsQueryOptions } from "./queries";
+import {
+	localRecipientPhone,
+	normalizeRecipientPhone,
+	type RecipientId,
+} from "./recipient";
 import { scheduleInstant } from "./ScheduleDateTimePicker";
 import { ScheduleRecipients } from "./ScheduleRecipients";
 import {
@@ -22,20 +28,59 @@ const protectedRoute = getRouteApi("/_protected");
 const INITIAL_SEND_TIMES: readonly ScheduleSendTimeRow[] = [
 	{ id: 0, value: null },
 ];
+const EMPTY_RECIPIENT_IDS: ReadonlySet<RecipientId> = new Set();
 
 /** Opens a fresh scheduling draft for the current browser session. */
 export function ScheduleMessagePage() {
 	const { sessionId } = protectedRoute.useRouteContext();
+	const rescheduleJobId = useLocation({
+		select: ({ state }) => state.rescheduleJobId,
+	});
 	return sessionId ? (
-		<ScheduleMessageForm key={sessionId} sessionId={sessionId} />
+		<ScheduleMessageForm
+			key={`${sessionId}:${rescheduleJobId ?? ""}`}
+			sessionId={sessionId}
+			rescheduleJobId={rescheduleJobId}
+		/>
 	) : null;
 }
 
-function ScheduleMessageForm({ sessionId }: { sessionId: string }) {
-	const [message, setMessage] = useState("");
-	const [recipientIds, setRecipientIds] = useState<ReadonlySet<RecipientId>>(
-		() => new Set(),
+function ScheduleMessageForm({
+	sessionId,
+	rescheduleJobId,
+}: {
+	sessionId: string;
+	rescheduleJobId: string | undefined;
+}) {
+	const navigate = useNavigate();
+	const queryClient = useQueryClient();
+	const [rescheduleSource] = useState(() =>
+		rescheduleJobId
+			? queryClient.getQueryData<MessageJob>(
+					rescheduleDraftKey(sessionId, rescheduleJobId),
+				)
+			: undefined,
 	);
+	const [message, setMessage] = useState(rescheduleSource?.message ?? "");
+	const [recipientSelection, setRecipientSelection] =
+		useState<ReadonlySet<RecipientId>>();
+	const savedRecipients = useQuery(savedRecipientsQueryOptions(sessionId));
+	const sourcePhone = rescheduleSource?.recipient.phone;
+	const normalizedPhone = sourcePhone && normalizeRecipientPhone(sourcePhone);
+	const matchingRecipient = savedRecipients.data?.find(
+		({ phone }) => phone === normalizedPhone,
+	);
+	const preselectedIds = matchingRecipient
+		? new Set([matchingRecipient.id])
+		: EMPTY_RECIPIENT_IDS;
+	const recipientIds = recipientSelection ?? preselectedIds;
+	const suggestedRecipientQuery =
+		normalizedPhone &&
+		savedRecipients.data !== undefined &&
+		!matchingRecipient &&
+		recipientSelection === undefined
+			? localRecipientPhone(normalizedPhone)
+			: undefined;
 	const [sendTimes, setSendTimes] = useState(INITIAL_SEND_TIMES);
 	const schedule = useScheduleSms(sessionId);
 	const pendingRecipientChanges = useIsMutating({
@@ -55,6 +100,16 @@ function ScheduleMessageForm({ sessionId }: { sessionId: string }) {
 		schedule.error instanceof ScheduleSaveError &&
 		schedule.error.outcome === "unconfirmed";
 
+	function setRecipientIds(
+		selection: SetStateAction<ReadonlySet<RecipientId>>,
+	) {
+		setRecipientSelection((current) =>
+			typeof selection === "function"
+				? selection(current ?? preselectedIds)
+				: selection,
+		);
+	}
+
 	function submitSchedule() {
 		if (!canSchedule || submitting.current) return;
 		submitting.current = true;
@@ -69,9 +124,16 @@ function ScheduleMessageForm({ sessionId }: { sessionId: string }) {
 			{
 				onSuccess: () => {
 					setMessage("");
-					setRecipientIds(new Set());
+					setRecipientSelection(EMPTY_RECIPIENT_IDS);
 					setSendTimes(INITIAL_SEND_TIMES);
 					toast.success("SMS scheduled.");
+					if (rescheduleJobId) {
+						queryClient.removeQueries({
+							queryKey: rescheduleDraftKey(sessionId, rescheduleJobId),
+							exact: true,
+						});
+						void navigate({ to: "/messages/new", replace: true });
+					}
 				},
 				onSettled: () => {
 					submitting.current = false;
@@ -119,8 +181,10 @@ function ScheduleMessageForm({ sessionId }: { sessionId: string }) {
 				<div className="min-w-0 lg:border-s lg:border-separator-border lg:ps-6">
 					<ScheduleRecipients
 						sessionId={sessionId}
+						savedRecipients={savedRecipients}
 						selectedRecipients={recipientIds}
 						setSelectedRecipients={setRecipientIds}
+						suggestedQuery={suggestedRecipientQuery}
 					/>
 				</div>
 			</div>
