@@ -101,7 +101,9 @@ async fn schedule(
     validate_send_times(&request.send_times)?;
 
     let mut tx = pool.begin().await?;
-    if !repository::lock_active_session(&mut tx, identity).await? {
+    if !repository::lock_active_session(&mut tx, identity, repository::AccountLock::KeyShare)
+        .await?
+    {
         return Err(ScheduleRejection::InactiveSession);
     }
 

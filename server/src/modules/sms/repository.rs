@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::modules::auth::AccessIdentity;
 
 const SMS_GATEWAY_LOCK: i64 = i64::from_be_bytes(*b"smsclaim");
+const MAX_SAVED_RECIPIENTS: i64 = 30;
 
 #[derive(Serialize)]
 pub(super) struct SavedRecipient {
@@ -45,16 +46,25 @@ impl FromRow<'_, PgRow> for ClaimedJob {
     }
 }
 
+pub(super) enum AccountLock {
+    KeyShare,
+    NoKeyUpdate,
+}
+
 pub(super) async fn lock_active_session(
     connection: &mut PgConnection,
     identity: AccessIdentity,
+    account_lock: AccountLock,
 ) -> Result<bool, sqlx::Error> {
     // Match account deletion's lock order before taking the session lock.
-    let account =
-        sqlx::query_scalar::<_, Uuid>("SELECT id FROM accounts WHERE id = $1 FOR KEY SHARE")
-            .bind(identity.account_id())
-            .fetch_optional(&mut *connection)
-            .await?;
+    let lock_account = match account_lock {
+        AccountLock::KeyShare => "SELECT id FROM accounts WHERE id = $1 FOR KEY SHARE",
+        AccountLock::NoKeyUpdate => "SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE",
+    };
+    let account = sqlx::query_scalar::<_, Uuid>(lock_account)
+        .bind(identity.account_id())
+        .fetch_optional(&mut *connection)
+        .await?;
 
     if account.is_none() {
         return Ok(false);
@@ -189,13 +199,15 @@ pub(super) async fn insert_recipient(
 ) -> Result<Option<SavedRecipient>, sqlx::Error> {
     sqlx::query_as(
         "INSERT INTO sms_recipients (account_id, phone, name)
-         VALUES ($1, $2, $3)
+         SELECT $1, $2, $3
+         WHERE (SELECT count(*) FROM sms_recipients WHERE account_id = $1) < $4
          ON CONFLICT (account_id, phone) DO NOTHING
          RETURNING id::text, phone, name",
     )
     .bind(account_id)
     .bind(phone)
     .bind(name)
+    .bind(MAX_SAVED_RECIPIENTS)
     .fetch_optional(connection)
     .await
 }
@@ -204,14 +216,14 @@ pub(super) async fn find_recipient(
     connection: &mut PgConnection,
     account_id: Uuid,
     phone: &str,
-) -> Result<SavedRecipient, sqlx::Error> {
+) -> Result<Option<SavedRecipient>, sqlx::Error> {
     sqlx::query_as(
         "SELECT id::text, phone, name FROM sms_recipients
          WHERE account_id = $1 AND phone = $2",
     )
     .bind(account_id)
     .bind(phone)
-    .fetch_one(connection)
+    .fetch_optional(connection)
     .await
 }
 

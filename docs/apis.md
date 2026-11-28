@@ -27,6 +27,8 @@ See [authentication and account profile](auth.md) for request bodies, responses,
 
 `POST /api/sms/jobs` accepts `{ message, recipient_ids, send_times }`. Recipient IDs must belong to the signed-in account, and send times are RFC 3339 timestamps. Payra copies each contact’s current number into the jobs. If any selected contact is unavailable, no jobs are saved. A successful save returns `201 Created` with `{ job_ids }`.
 
+Each account can save up to 30 recipients. `POST /api/sms/recipients` returns `409` with `sms_recipient_limit_reached` for a new number at the limit. Saving a number already on the list still returns the existing recipient.
+
 `PATCH /api/sms/recipients/{recipient_id}` accepts `phone`, `name`, or both. Omitted fields keep their current values. A `null` or blank name clears it. A supplied phone must be a valid Bangladeshi mobile number. The route requires an active session and returns `200 OK` with `{ id, phone, name }`. It returns `404` for an unavailable recipient and `409` if another recipient on the account already uses that number. Existing jobs keep the number saved when they were scheduled.
 
 `DELETE /api/sms/recipients/{recipient_id}` requires an active session and returns `204 No Content` after removing the recipient. An unavailable recipient returns `404`. Existing jobs keep the number saved when they were scheduled.
