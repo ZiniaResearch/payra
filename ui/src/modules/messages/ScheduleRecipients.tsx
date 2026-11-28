@@ -21,6 +21,7 @@ import { Avatar } from "@/components/base/avatar/avatar";
 import { CHIP_COLORS, Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
 import { CloseButton } from "@/components/base/buttons/close-button";
+import { hintTextClassName } from "@/components/base/input/hint-text";
 import {
 	inputElementClassName,
 	inputFieldClassName,
@@ -40,9 +41,11 @@ import { savedRecipientsQueryOptions } from "./queries";
 import {
 	compactRecipientPhone,
 	localRecipientPhone,
+	MAX_SAVED_RECIPIENTS,
 	normalizeRecipientPhone,
 	type RecipientFields,
 	type RecipientId,
+	SAVED_RECIPIENT_LIMIT_MESSAGE,
 	type SavedRecipient,
 } from "./recipient";
 import { ScheduleRecipientEditor } from "./ScheduleRecipientEditor";
@@ -280,13 +283,16 @@ export function ScheduleRecipients({
 	}, [query, recipients]);
 
 	const phoneToAdd = normalizeRecipientPhone(query);
-	const addPhone =
-		draftPhone ??
-		(phoneToAdd &&
+	const newPhone =
+		phoneToAdd &&
 		savedRecipients.data &&
-		!matches.some(({ phone }) => phone === phoneToAdd)
+		!recipients.some(({ phone }) => phone === phoneToAdd)
 			? phoneToAdd
-			: undefined);
+			: undefined;
+	const isAtContactLimit = recipients.length >= MAX_SAVED_RECIPIENTS;
+	const addPhone = draftPhone ?? (isAtContactLimit ? undefined : newPhone);
+	const showContactLimit =
+		isAtContactLimit && newPhone !== undefined && !editor;
 	const totalPages = Math.ceil(
 		(matches.length + (addPhone ? 1 : 0)) / RECIPIENTS_PER_PAGE,
 	);
@@ -400,7 +406,11 @@ export function ScheduleRecipients({
 	}
 
 	function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-		if (event.key === "Enter" && addPhone && !event.nativeEvent.isComposing) {
+		if (
+			event.key === "Enter" &&
+			(addPhone || showContactLimit) &&
+			!event.nativeEvent.isComposing
+		) {
 			event.preventDefault();
 			openNewRecipient();
 			return;
@@ -482,7 +492,11 @@ export function ScheduleRecipients({
 					gridTemplateRows: `repeat(${RECIPIENTS_PER_PAGE}, minmax(calc(var(--spacing) * 13), max-content))`,
 				}}
 				renderEmptyState={() =>
-					savedRecipients.isError ? (
+					showContactLimit ? (
+						<output className={hintTextClassName(true, "block p-2")}>
+							{SAVED_RECIPIENT_LIMIT_MESSAGE}
+						</output>
+					) : savedRecipients.isError ? (
 						<div className="flex flex-wrap items-center gap-2 p-2">
 							<p
 								role="alert"
@@ -556,8 +570,10 @@ export function ScheduleRecipients({
 							<ScheduleRecipientEditor
 								initialPhone={localRecipientPhone(draftPhone)}
 								isSaving={isSaving}
-								saveError={saveError}
-								onSave={saveNewRecipient}
+								saveError={
+									isAtContactLimit ? SAVED_RECIPIENT_LIMIT_MESSAGE : saveError
+								}
+								onSave={isAtContactLimit ? undefined : saveNewRecipient}
 								onCancel={closeEditor}
 							/>
 						) : (

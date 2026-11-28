@@ -11,9 +11,12 @@ import {
 	RECIPIENTS_PATH,
 	type RecipientFields,
 	type RecipientId,
+	SAVED_RECIPIENT_LIMIT_MESSAGE,
 	type SavedRecipient,
 } from "./recipient";
 import { type ScheduleInput, saveSchedule } from "./schedule-api";
+
+const RECIPIENT_LIMIT_ERROR = "sms_recipient_limit_reached";
 
 interface UpdateRecipientInput {
 	readonly id: RecipientId;
@@ -63,6 +66,8 @@ async function writeRecipient(
 /** Saves a new recipient and adds the server response to the session's list. */
 export function useSaveRecipient(sessionId: string) {
 	const updateCache = useUpdateRecipientsCache(sessionId);
+	const queryClient = useQueryClient();
+	const { queryKey } = savedRecipientsQueryOptions(sessionId);
 	return useMutation({
 		networkMode: "always",
 		gcTime: 0,
@@ -70,6 +75,14 @@ export function useSaveRecipient(sessionId: string) {
 			writeRecipient("POST", RECIPIENTS_PATH, data),
 		onSuccess: (saved) =>
 			updateCache((current) => upsertSavedRecipient(current, saved)),
+		onError: (error) => {
+			if (
+				isAxiosError<unknown>(error) &&
+				readApiErrorCode(error.response?.data) === RECIPIENT_LIMIT_ERROR
+			) {
+				void queryClient.invalidateQueries({ queryKey, exact: true });
+			}
+		},
 	});
 }
 
@@ -153,6 +166,8 @@ export function recipientErrorMessage(
 				return "Enter a valid contact name.";
 			case "recipient_phone_already_saved":
 				return "This phone number is already saved.";
+			case RECIPIENT_LIMIT_ERROR:
+				return SAVED_RECIPIENT_LIMIT_MESSAGE;
 			case "recipient_not_found":
 				return "This recipient is no longer available.";
 		}

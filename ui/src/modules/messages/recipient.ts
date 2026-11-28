@@ -1,5 +1,11 @@
 export const RECIPIENTS_PATH = "/api/sms/recipients";
 
+/** Maximum number of saved contacts per account. */
+export const MAX_SAVED_RECIPIENTS = 30;
+
+/** Inline feedback when the account has no space for another contact. */
+export const SAVED_RECIPIENT_LIMIT_MESSAGE = `${MAX_SAVED_RECIPIENTS}-contact limit reached. Delete a saved contact to add another.`;
+
 declare const recipientIdBrand: unique symbol;
 
 /** A saved contact's ID, as returned by the recipient API. */
