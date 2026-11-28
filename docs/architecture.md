@@ -1,9 +1,11 @@
 # Architecture
 
-Payra has a React/TypeScript TanStack Start application in `ui/` and a Rust/Axum
-modular monolith in `server/`, using SQLx/PostgreSQL. Use Bun for UI tooling.
-See [system design](system-design.md) for product rules and [authentication](auth.md)
-for profile, refresh/logout, errors, security limits, and manual checks.
+Payra has a React/TypeScript TanStack Start application in `ui/`, a Rust/Axum API
+and separate SMS scheduler binary in `server/`, and a Kotlin Android sender in
+`android-gateway/`. The API and scheduler share PostgreSQL via SQLx. Use Bun for
+UI tooling. See [system design](system-design.md) for product rules,
+[API reference](apis.md) for HTTP and WebSocket contracts, and
+[Android gateway](android-gateway.md) for the device runtime.
 
 ## Current state
 
@@ -20,10 +22,17 @@ Implemented:
   and account deletion with a browser-key proof and best-effort avatar removal.
 - Full source-owned BoardUI sidebar, independent account skeleton/email/retry UI,
   theme controls, and one mounted signed-logout hook.
-- Client-rendered pathless `_protected` layout with empty Schedule SMS, Messages,
-  Analytics, and Buy Credits page shells, without a blocking auth loader,
-  IndexedDB-presence gate, or identity-demo API.
-- PostgreSQL 18 Compose service and account/session migrations.
+- Client-rendered `_protected` layout with a local browser-session check before
+  entry. Profile and contact data load independently after entry.
+- **Schedule SMS** uses account-scoped saved contacts and persists one queued
+  job per recipient and send time. Each account can save up to 30 contacts.
+- A separate Rust scheduler wakes the Android gateway when an SMS is due.
+  Android claims one job, sends it through the selected SIM, reports the result,
+  and waits for Payra's acknowledgment before taking another job.
+- **Messages** reads current job statuses through the account-scoped list API
+  with server-side search, filters, sorting, and pagination.
+- PostgreSQL 18 Compose service and migrations for accounts, sessions, profiles,
+  SMS recipients, jobs, and send attempts.
 
 Deferred:
 
@@ -33,9 +42,10 @@ Deferred:
 | Workspace/settings/support | Sidebar UI is installed; product actions are not connected or persisted. |
 | Profile | No standalone `/profile` page, avatar cropping tools, or custom cover uploads. |
 | Sign-in routing | Redirecting signed-in browsers away from `/login` and requiring sign-out before a new login are planned, not enforced yet. |
-| Product pages | `/` is a public placeholder. Scheduling/messages/billing/analytics routes have empty shells only. Pricing, consent, recipients, and product data/UI remain planned. |
-| Scheduling/payments | No worker, scheduling/credit/payment APIs, provider integrations, or product migrations; billing currently has only a frontend page shell. |
-| Deployment/hardening | No application Dockerfiles/Caddy stack, separate worker/migration subcommands, auth rate limits, or automated auth regression coverage. |
+| Message history | Persisted job editing and deletion are pending. |
+| Product pages | `/` is a public placeholder; `/analytics` and `/billing` are page shells. Pricing, consent, credits, and payments remain planned. |
+| Scheduling safeguards | Idempotent schedule submissions, automatic expiry transitions, and carrier delivery receipts are deferred. |
+| Deployment/hardening | No application Dockerfiles/Caddy stack, migration subcommand, auth rate limits, or automated auth regression coverage. |
 
 No request-session tracker, per-login generation, additional cancellation
 controller, or session-started notification is part of this design.
@@ -55,7 +65,7 @@ docker compose up -d db
 
 | File | Local settings |
 | --- | --- |
-| `server/.env` | Example `DATABASE_URL`, `BIND_ADDR=127.0.0.1:8000`, `UI_ORIGIN=http://localhost:3000`, `API_ORIGIN=http://localhost:8000`, required `MEDIA_BASE_URL`, Google client ID/secret, and distinct access/refresh JWT secrets. |
+| `server/.env` | Example `DATABASE_URL`, `BIND_ADDR=127.0.0.1:8000`, `UI_ORIGIN=http://localhost:3000`, `API_ORIGIN=http://localhost:8000`, required `MEDIA_BASE_URL`, Google client ID/secret, distinct access/refresh JWT secrets, and optional `GATEWAY_API_KEY_SHA256` for Android. |
 | `ui/.env` | The same public client ID as `VITE_GOOGLE_CLIENT_ID`; `VITE_API_URL=http://localhost:8000`. |
 
 Generate each JWT secret independently, for example with `openssl rand -base64 32`,
@@ -98,9 +108,20 @@ sqlx migrate run
 cargo run
 ```
 
-`cargo run` does not migrate automatically. `serve`, `worker`, and `migrate` are
-not current CLI subcommands. `GET http://127.0.0.1:8000/health` returns 200 when its
-database check succeeds, or 503 when the two-second check fails/times out.
+`cargo run` starts the `payra` API and does not migrate automatically.
+`GET http://127.0.0.1:8000/health` returns 200 when its database check succeeds,
+or 503 when the two-second check fails/times out.
+
+For SMS sending, run the scheduler separately from `server/` against the same
+`DATABASE_URL`:
+
+```bash
+cargo run --bin sms_scheduler
+```
+
+Run the API with the gateway key digest configured and give the phone a reachable
+API URL; the default loopback bind is for local browser access. See
+[gateway setup and testing](android-gateway.md#local-testing-and-release-work).
 
 In another terminal, from `ui/`:
 
@@ -113,8 +134,10 @@ Open `http://localhost:3000/login`. Use `localhost` consistently for browser-fac
 URLs, even though services bind to loopback. Requests are credentialed/cross-origin;
 Vite has no `/api` proxy. CORS allows the configured UI origin, GET/HEAD/POST/
 PATCH/PUT/DELETE, content type, and `X-Requested-With`. Shared Origin middleware
-requires the exact UI origin and `X-Requested-With: XmlHttpRequest` on writes.
-GET/HEAD may omit Origin but reject a mismatching supplied value; CORS handles preflight.
+requires the exact UI origin and `X-Requested-With: XmlHttpRequest` on browser
+writes. GET/HEAD may omit Origin but reject a mismatching supplied value; CORS
+handles preflight. The Android routes are mounted separately and use bearer-key
+authentication.
 
 Browser signing needs Web Crypto, IndexedDB, and Web Locks in a secure context.
 Cookies remain `Secure` locally; use HTTPS/matching origins if the browser rejects
@@ -124,13 +147,14 @@ them on localhost. Production requires public HTTPS origins.
 
 ```text
 server/
-├── migrations/                 Accounts, sessions, avatar keys, deletion challenges
+├── migrations/                 Accounts, sessions, profiles, recipients, jobs, attempts
 └── src/
     ├── main.rs                 Environment, Tokio, API startup, API origin
-    ├── config.rs               Required settings and optional avatar storage
+    ├── config.rs               Required settings and optional avatar/gateway settings
     ├── db.rs                   Shared SQLx pool
     ├── router.rs               Public/protected groups and CORS
     ├── state.rs                Shared state and pool extraction
+    ├── bin/sms_scheduler/      Separate process for queue timing and work notices
     └── modules/
         ├── mod.rs
         ├── auth/
@@ -148,14 +172,22 @@ server/
         ├── health/
         │   ├── mod.rs
         │   └── routes.rs       Database health
-        └── profile/
-            ├── mod.rs
-            ├── routes.rs       Profile reads, updates, and route registration
-            ├── repository.rs   Account-scoped SQL and transaction locks
-            ├── presets.rs      Shared cover catalog and fallback avatar
-            ├── avatar.rs       Validate, re-encode, and publish an upload
-            ├── avatar_storage.rs  Scoped Garage client and best-effort deletes
-            └── deletion.rs     Browser proof and account deletion
+        ├── profile/
+        │   ├── mod.rs
+        │   ├── routes.rs       Profile reads, updates, and route registration
+        │   ├── repository.rs   Account-scoped SQL and transaction locks
+        │   ├── presets.rs      Shared cover catalog and fallback avatar
+        │   ├── avatar.rs       Validate, re-encode, and publish an upload
+        │   ├── avatar_storage.rs  Scoped Garage client and best-effort deletes
+        │   └── deletion.rs     Browser proof and account deletion
+        └── sms/
+            ├── routes.rs       Browser scheduling and recipient route registration
+            ├── jobs.rs         Browser job list and query validation
+            ├── recipients.rs   Saved contact CRUD and validation
+            ├── repository.rs   Account-scoped writes, claims, and queue notification
+            ├── gateway.rs      Gateway authentication, WebSocket, claim and result routes
+            ├── results.rs      Attempt acknowledgment and retry policy
+            └── ...             Phone normalization and SMS part counting
 ```
 
 `main.rs` supplies the pool, Google verifier, token signer, origins, media base
@@ -166,9 +198,9 @@ name/cover edits, and avatar uploads do not check the session table. Preparing
 and authorizing account deletion do.
 
 Keep Rust modules feature-oriented: `routes.rs` handles HTTP, `repository.rs`
-handles SQL, and business functions own full transaction boundaries. Future
-recipients, scheduling, billing, worker, and provider code follow this ownership;
-do not create empty scaffolding or one global repository.
+handles SQL, and feature functions own full transaction boundaries. Keep shared
+infrastructure separate from recipient, scheduling, gateway, and future billing
+logic.
 
 ## UI layout
 
@@ -183,12 +215,12 @@ ui/src/
 │   ├── index.tsx                    / placeholder
 │   ├── login.tsx                    /login
 │   └── _protected/
-│       ├── route.tsx                Sidebar and Outlet; ssr: false
+│       ├── route.tsx                Browser-session check, Sidebar, Outlet, Toaster
 │       ├── analytics.tsx            /analytics
 │       ├── billing.tsx              /billing — Buy Credits shell
 │       └── messages/
-│           ├── index.tsx            /messages — list shell
-│           └── new.tsx              /messages/new — Schedule SMS shell
+│           ├── index.tsx            /messages — Messages
+│           └── new.tsx              /messages/new — Schedule SMS
 ├── modules/
 │   ├── layout/
 │   │   ├── Sidebar.tsx              Payra navigation/composition
@@ -209,8 +241,11 @@ ui/src/
 │   ├── analytics/
 │   │   └── AnalyticsPage.tsx        Initially empty
 │   ├── messages/
-│   │   ├── MessagesPage.tsx         Empty list shell
-│   │   └── ScheduleMessagePage.tsx  Empty scheduling shell
+│   │   ├── MessagesPage.tsx         BoardUI table, filters, and independent loading
+│   │   ├── MessageDrawer.tsx        Read/copy and queued-job edit UI
+│   │   ├── ScheduleMessagePage.tsx  Scheduling form and submission feedback
+│   │   ├── queries.ts              Session-scoped saved contacts and job pages
+│   │   └── mutations.ts             Contact writes and schedule submission
 │   └── billing/
 │       └── BuyCreditsPage.tsx       Empty credits shell
 ├── components/                      Source-owned BoardUI application/base/foundations
@@ -235,16 +270,25 @@ ui/src/
 | `components/` | Generic BoardUI blocks/primitives; not Payra HTTP behavior. |
 | `shared/api/`, Query integration, `router.tsx` | Transport, refresh coordination, retry defaults, and shared auth-error registration. |
 
-`auth/api.ts` stays for Google login. Other features call HTTP directly in
-`queries.ts`/`mutations.ts`; extract helpers only for genuine reuse. No mutation
-file is needed for the profile read.
+`auth/api.ts` stays for Google login. Feature queries and mutations use the shared
+protected request helper. The SMS module keeps schedule-response parsing and
+error mapping in `schedule-api.ts`.
 
 The sidebar order is **Schedule SMS** (`/messages/new`), **Messages** (`/messages`),
-**Analytics** (`/analytics`), then **Buy Credits** (`/billing`). These independent
-routes are empty page shells under the pathless layout, not a dashboard prefix.
-Trailing slashes are normalized for sidebar selection. Scheduling, message
-statuses/data, and credit purchase UI are not implemented; no new API calls are
-made by these shells.
+**Analytics** (`/analytics`), then **Buy Credits** (`/billing`). They share the
+pathless protected layout. Trailing slashes are normalized for sidebar selection.
+
+- **Schedule SMS** loads the full saved-contact list into a session-scoped
+  TanStack Query cache. Search and 10-per-page contact pagination run locally.
+  Contact writes update the cache, and a server-side limit rejection refetches it.
+  The form sends UTC instants from the `Asia/Dhaka` picker. It uses a BoardUI
+  spinner while saving, a compact bottom-end success toast, and inline errors
+  for rejected or unconfirmed saves.
+- **Messages** queries `GET /api/sms/jobs` independently of the sidebar and
+  profile. TanStack Query caches each combination of session, search, filters,
+  order, and page. Searching is debounced; uncached requests put BoardUI
+  skeletons in the table body. The details drawer shows the full SMS and eligible
+  jobs can seed a fresh Schedule SMS draft.
 
 `/profile`, `/messages/:messageId`, and `/recipients` remain planned protected
 pages; pricing and `/consent/:token` are planned public pages. Add read/write files
@@ -252,13 +296,12 @@ only when needed. The existing profile API does not mean a `/profile` page exist
 
 ### Rendering and sidebar
 
-`_protected/route.tsx` arranges `Sidebar` and `<Outlet />` with `ssr: false`.
-After sign-in, the sidebar and empty Schedule SMS page appear immediately. The
-account query and future page sections load independently: each has its own
-skeleton/result/retry UI, without a page-wide awaited loader or `Promise.all`
-gate. Signed-out visitors can briefly see the empty shell; backend JWT
-verification is the security boundary,
-not layout grouping or local storage.
+`_protected/route.tsx` arranges `Sidebar`, `<Outlet />`, and `Toaster` with
+`ssr: false`. Its `beforeLoad` redirects to `/login` if local browser session
+metadata is missing or unreadable. Once the layout loads, the account and saved
+contact queries render independently with their own loading and error states.
+Browser session metadata only controls routing; Axum verifies access JWTs for
+protected data.
 
 The full BoardUI sidebar keeps animated collapse, `Cmd/Ctrl+K` navigation search,
 theme controls, and popovers. Payra supplies actual navigation/account contents
@@ -269,8 +312,8 @@ profile-only BoardUI modal with the saved avatar overlapping an edge-to-edge
 cover halfway, the saved name/edit pen, and the read-only email. Failed avatar
 images fall back to initials; missing/failed covers retain a semantic background.
 A cover edit control sits at the cover's bottom-right, and a
-red Delete account button sits at the modal's bottom-right. Name/image editing
-and deletion stay disabled until supported; there is no navigation rail.
+red Delete account button sits at the modal's bottom-right. Avatar uploads depend
+on storage configuration. There is no navigation rail.
 One account instance mounts tab
 synchronization. Header/mobile drawer are deferred. Support/Settings rows are
 removed; installed workspace/settings examples are not saved product features.
@@ -289,67 +332,69 @@ runs the same build as `build`, not a separate route-only generator.
 
 ## API and data
 
-| Implemented endpoint | Contract |
-| --- | --- |
-| `GET /health` | Database-backed health. |
-| `POST /api/auth/google` | Google code/public key → cookies and session/hash metadata. |
-| `POST /api/auth/refresh` | Signed proof → rotated cookies and session/hash metadata. |
-| `POST /api/auth/logout` | Signed proof → end one login, clear cookies, 204. |
-| `GET /api/profile` | Verified account → saved profile, selected preset ID and avatar availability, `no-store`. |
-| `GET /api/profile/covers` | Server-owned `{ id, label, url }[]` catalog; no DB lookup. |
-| `PATCH /api/profile` | Optional `name` and/or `cover_id` → updated profile. |
-| `PUT /api/profile/avatar` | Image bytes → save a WebP in Garage and return the updated profile. |
-| `POST /api/profile/deletion` | Active login → issue a 60-second nonce for that session. |
-| `DELETE /api/profile` | Signed browser proof → delete the account and sessions, clear cookies, and attempt avatar removal after commit. |
-
-Auth routes/health are outside access middleware; profile is inside it. The old
-identity-demo endpoint is removed. Detailed failures and security boundaries are
-in [authentication](auth.md).
+See the [API reference](apis.md) for registered routes. Health and auth routes sit
+outside the browser access-JWT middleware; profile and browser SMS routes sit
+inside it. SMS writes also check the active session inside the transaction.
+Android routes are mounted separately with their own gateway key. Detailed
+browser authentication and security boundaries are in [authentication](auth.md).
 
 The profile/auth schema has `accounts`, `auth_sessions`, and
-`profile_deletion_challenges`. Account deletion cascades to sessions and
-challenges. An uploaded avatar's object key lives on the account; there is no
+`profile_deletion_challenges`. Account deletion cascades to sessions, challenges,
+and SMS records. An uploaded avatar's object key lives on the account; there is no
 avatar cleanup table or polling. First login saves the verified Google name/photo
 or `Account`/the default avatar and randomly selects one of three covers. Shared
 asset URLs use `MEDIA_BASE_URL`. Later logins update email only; existing saved
 URLs are not rewritten. Keep the bundled source files for seeding and for older
 accounts that still reference them. No separate Google-default/override columns
-are stored. Time zones and sending holds are not stored yet.
+are stored.
 
-### Planned product APIs and schema
+### SMS scheduling and dispatch
 
-These are targets, not registered routes or applied migrations:
+| Table | Responsibility |
+| --- | --- |
+| `sms_recipients` | Saved contacts with a normalized Bangladeshi mobile number, optional name, and unique `(account_id, phone)`. Recipient writes lock the account before the session and serialize the 30-contact cap check. |
+| `sms_jobs` | One SMS per recipient and scheduled instant, scoped to the owning account. Stores the phone and text, original `send_at`, current `next_attempt_at`, six-hour `send_by`, and current status. Jobs do not reference the contact row or store its name; contact edits and deletes leave existing jobs intact. |
+| `sms_attempts` | One current or latest attempt row per job: attempt number, claim time, and optional result. A partial unique index permits only one open claim across the queue. A new attempt replaces the previous attempt details. |
 
-| Area | Endpoints | Data/constraints |
-| --- | --- | --- |
-| Recipients/consent | `GET/POST /api/recipients`; `GET/POST /api/consent/{token}` | Account-scoped recipients; unique account/phone and account/ID; expiring invitation-token digests, consent evidence, and provider suppressions. Open links read only; consent requires POST. |
-| Messages | `GET/POST /api/messages`; `PATCH /api/messages/{id}`; `POST /api/messages/{id}/cancel` | Account-scoped messages/jobs, composite recipient ownership FK, unique submission keys, time zones/send windows, claim/lease/attempt fields, and separate submission/delivery status. |
-| Billing | Bundle/balance reads; order list/create/detail; payment return/webhooks | Bundle catalog, immutable order amount/credit snapshots, unique merchant/gateway transactions, nonnegative available/reserved balances, append-only idempotent ledger. |
-| Delivery | SMS webhook/dispatch/reconciliation | Unique receipt events, provider IDs, unmatched-receipt retention, and unknown-outcome tracking. |
+1. **Save.** `POST /api/sms/jobs` verifies the account's selected recipients and
+   writes the full recipient × send-time batch in one transaction. The
+   transaction publishes `sms_jobs_changed` on commit. Initially
+   `next_attempt_at` equals `send_at`.
+2. **Wake.** `sms_scheduler` listens for `sms_jobs_changed` and arms a timer
+   from the earliest future queued `next_attempt_at`. It rechecks on startup
+   and reconnect. When work is due, the scheduler publishes `sms_work_available`;
+   Axum relays a `work_available` notice over the gateway WebSocket. A notice
+   does not change job status. Axum also checks for work or an outstanding
+   assignment when the phone connects.
+3. **Claim and send.** The gateway HTTP claim transaction returns the existing
+   open assignment or claims the earliest eligible job within its send window,
+   marks it `sending`, and records the attempt. Claims and results are
+   serialized for the single gateway with a PostgreSQL advisory transaction
+   lock. Android saves the claim in Room before sending through the configured SIM.
+4. **Report.** Axum commits the outcome before returning an acknowledgment for
+   the matching job and attempt. Android keeps the pending report until that
+   acknowledgment arrives. A matching report replay returns the same
+   acknowledgment while the attempt is current. If a first `failed`, `partial`,
+   or `unknown` result can retry within `send_by`, the transaction returns the
+   job to `queued`, updates `next_attempt_at`, and wakes the scheduler.
 
-Extend CORS/methods, authorization, origin checks, validation, and migrations as
-features are built. Use `timestamptz`, exact integer minor-unit money, scoped
-history indexes, and partial due-job/lease indexes.
+The [system design](system-design.md#message-lifecycle) defines the implemented
+statuses and how a send result differs from a delivery receipt.
 
-Planned transaction boundaries:
+### Planned product work
 
-- **Schedule/cancel:** lock active session, then balance, then message where needed.
-  Reserve/release credit and write message/ledger/balance atomically; a submission
-  key prevents duplicate scheduling.
-- **Payment:** verify provider details outside the DB transaction, then confirm
-  the order and grant credits once inside it. Reconcile delayed notifications;
-  browser redirects are informational, not payment authority.
-- **Dispatch:** claim due jobs with `FOR UPDATE SKIP LOCKED`; commit before the
-  provider call. Recheck consent/suppression/holds/limits/window; record only the
-  current claim. Retry definite temporary rejections, not unknown outcomes.
-- **Recovery:** expire queued jobs and release once; interrupted sends become
-  unknown with credits reserved. Reconcile acceptance before resubmission; use
-  provider idempotency keys where supported.
+1. **Message edits and deletion.** Persist queued-job edits and delete actions
+   through account-scoped endpoints.
+2. **Credits.** Check and record credits in the same transaction that saves
+   jobs; a gateway retry reuses the original job and must not charge again.
+   Settlement and cancellation rules are described in
+   [system design](system-design.md#credit-lifecycle).
+3. **Payments.** Verify checkout with the provider, then confirm the order and
+   grant credits once in one database transaction. Reconcile delayed provider
+   notifications. Use exact integer minor units for payment amounts.
 
-Use fake SMS/provider adapters and a controllable clock when building this work.
-The planned milestones are one scheduled text, credit/concurrency guarantees,
-sandbox wallet checkout, then live SMS/deployment; acceptance rules are in
-[system design](system-design.md#launch-checks).
+Recipient consent, delivery receipts, and production deployment remain future
+work. See [launch checks](system-design.md#launch-checks).
 
 ## Profile implementation TODO
 
@@ -408,14 +453,13 @@ Checked items are implemented in code, not necessarily live-verified.
 - [x] Require inline confirmation in the BoardUI profile footer, without a Google prompt.
 - [x] Verify a browser-key proof and a nonce bound to the current active Payra
   session before deleting.
-- [x] Delete the profile, all sessions and challenges in one DB transaction.
+- [x] Delete the account, sessions, challenges, and SMS records in one DB transaction.
   After commit, attempt to delete the current uploaded avatar with one retry.
   Never delete shared presets or Google photos.
 - [x] Clear cookies and use the existing browser-key/cache and session-ended
   cleanup without new session tracking.
-- [ ] Publish a backup expiry/deletion policy before production. Add deletion
-  and retention rules as product tables are introduced; there are no billing,
-  message, or recipient records yet.
+- [ ] Publish a backup expiry/deletion policy before production, including
+  retention of SMS records in backups and future billing records.
 
 ### 5. Manual verification
 
@@ -434,8 +478,9 @@ Checked items are implemented in code, not necessarily live-verified.
 The root Compose runs PostgreSQL; `payra-media/compose.yaml` runs the local Garage
 pilot. Production deployment is planned:
 
-- Same-origin HTTPS through Caddy, `/api/*` forwarded unchanged to Axum, with a
-  web service, worker, database, and one-shot migrations.
+- Same-origin HTTPS through Caddy, `/api/*` forwarded unchanged to Axum,
+  including the gateway WebSocket upgrade. Run the UI, API, `sms_scheduler`,
+  database, and one-shot migrations as separate deployment roles.
 - Explicitly configure/verify a compatible TanStack Start static/SPA output before
   serving client files plus page fallbacks through Caddy. Current `tanstackStart()`
   configuration does not establish that deployment; route-level `ssr: false` is
@@ -454,14 +499,10 @@ pilot. Production deployment is planned:
 
 ## Verification and merge checklist
 
-Snapshot: 2026-11-19. Backend formatting/strict Clippy, UI TypeScript, targeted
-formatting/lint, and the production client/server build pass after profile wiring. Full
-Biome still reports **20 errors and 3 warnings** in installed BoardUI components.
-Live auth/profile/cross-tab verification remains outstanding.
-
-Automated auth tests were deferred in favor of the documented manual checks.
-No application servers were started for verification. Local commits do not
-approve a push or merge; passing compilation is not live verification.
+During gateway integration, the operator confirmed that a scheduled SMS arrived
+on a real phone and Android received Payra's acknowledgment. This verifies one
+schedule-to-send path; the [gateway release checks](android-gateway.md#local-testing-and-release-work)
+and [auth/profile checks](auth.md#manual-verification) still apply.
 
 Run from `ui/`:
 
@@ -486,6 +527,8 @@ Before merging:
 - [ ] Complete [auth/profile manual checks](auth.md#manual-verification), including
   direct visits, expiry, two tabs, logout ordering, transient errors, and switching
   accounts.
+- [ ] Verify Messages account isolation, pagination
+  and filters, and that a real job's saved status appears in the list.
 - [ ] Review intended files; exclude real environment/browser secrets, build
   output, and unrelated user work.
 - [ ] Commit/merge only when requested and checks are accepted.
