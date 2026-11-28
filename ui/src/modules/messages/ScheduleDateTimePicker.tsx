@@ -23,10 +23,10 @@ import {
 	ScheduleTimeOptions,
 	TAKEN_TIME_HINT,
 } from "@/modules/messages/ScheduleTimeOptions";
+import { SCHEDULE_TIME_ZONE } from "@/modules/messages/schedule-time-zone";
 import { cx } from "@/utils/cx";
 import { useDismissOnOutsidePress } from "@/utils/use-dismiss-on-outside-press";
 
-export const SCHEDULE_TIME_ZONE = "Asia/Dhaka";
 const MIDNIGHT = new Time(0);
 const MINUTE_MS = 60_000;
 const MINUTES_PER_DAY = 24 * 60;
@@ -156,6 +156,7 @@ interface ScheduleDateTimePickerProps {
 	onChange: (value: ScheduleDateTime) => void;
 }
 
+/** Picks a Dhaka send time using the live scheduling cutoff. */
 export function ScheduleDateTimePicker({
 	rowNumber,
 	value,
