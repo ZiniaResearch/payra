@@ -24,10 +24,25 @@ Kotlin app code is under `android-gateway/app/src/main/kotlin/com/payra/gateway/
 
 The phone saves a claim before sending and waits for acknowledgment before claiming again. A saved job can send without internet while the SIM is in service. Once Android records the outcome, the app clears the recipient and text from its job record. It keeps the pending report across restarts and retries the same report after a transient error or when the network returns. A matching acknowledgment clears the report and its part records.
 
-The phone uses the same bearer key on all three routes. `sent` means Android reported send success for every SMS part. Recipient delivery requires a separate receipt. The other outcomes are `failed`, `partial`, and `unknown`. Payra owns the retry policy, including when the outcome is unknown.
+The phone uses the same bearer key on all three routes. `sent` means Android
+reported send success for every SMS part. Recipient delivery requires a
+separate receipt, which Payra does not collect. The other outcomes are
+`failed`, `partial`, and `unknown`. Payra owns the retry policy: it can requeue
+one attempt after 15 minutes if the job's six-hour send window allows it.
 
 ## Local testing and release work
 
-Set `GATEWAY_API_KEY_SHA256` on Payra to the SHA-256 hex digest of the 64-character key. Run Payra and the SMS scheduler, paste the original key and server URL into Android, and start the gateway. Schedule an SMS to a number you control. Watch the claim, send outcome, and ACK with `adb logcat -s GatewayClaims:I GatewaySms:I GatewayReports:I`.
+Set `GATEWAY_API_KEY_SHA256` on Payra to the SHA-256 hex digest of the
+64-character hexadecimal key. Run the API and the
+[separate SMS scheduler](architecture.md#local-development) against the same
+database. In Android, enter the original key and a device-reachable API URL,
+select an in-service SIM, and start the gateway. The debug build accepts HTTP;
+a physical phone cannot reach the development API through the PC's loopback
+address.
+
+The operator verified a scheduled send on a real phone: the recipient
+received the SMS and the gateway received Payra's ACK. To repeat that check,
+schedule an SMS to a number you control and watch the claim, send outcome,
+and ACK with `adb logcat -s GatewayClaims:I GatewaySms:I GatewayReports:I`.
 
 The release build requires HTTPS. A permanently rejected report stays on the phone and appears on the dashboard. After correcting the cause, restart the gateway to retry the saved report. Before unattended deployment, resolve release lint, configure APK signing, exclude temporary SMS data from backup, and verify reboot and network failover on the target phones.
