@@ -83,16 +83,19 @@ function ScheduleMessageForm({ sessionId }: { sessionId: string }) {
 	return (
 		<section
 			aria-labelledby="schedule-message-title"
-			className="flex min-h-full flex-col gap-6 pt-4 pe-4 pb-4 ps-6 sm:pt-6 sm:pe-6 sm:pb-6 sm:ps-10"
+			className="flex min-h-full flex-col gap-6 pt-14 pe-4 pb-4 ps-6 sm:pe-6 sm:pb-6 sm:ps-10"
 		>
-			<header className="flex flex-col gap-3">
+			<header className="mx-auto flex w-full max-w-7xl flex-col gap-3">
 				<h1 id="schedule-message-title" className="text-title-2-medium">
 					Schedule SMS
 				</h1>
 				<Divider />
 			</header>
 
-			<div className="grid gap-6 lg:grid-cols-2" inert={schedule.isPending}>
+			<div
+				className="mx-auto grid w-full max-w-7xl gap-6 lg:grid-cols-2"
+				inert={schedule.isPending}
+			>
 				<div className="flex min-w-0 flex-col gap-6">
 					<Textarea
 						label="Message"
@@ -122,7 +125,7 @@ function ScheduleMessageForm({ sessionId }: { sessionId: string }) {
 				</div>
 			</div>
 
-			<div className="flex flex-col items-end gap-3 sm:flex-row sm:items-center sm:justify-end">
+			<div className="mx-auto flex w-full max-w-7xl flex-col items-end gap-3 sm:flex-row sm:items-center sm:justify-end">
 				{schedule.error && (
 					<p
 						role="alert"
