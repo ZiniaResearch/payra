@@ -5,14 +5,14 @@ use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{encoding, recipients, repository};
+use super::{encoding, jobs, recipients, repository};
 use crate::{modules::auth::AccessIdentity, state::AppState};
 
 const MAX_SMS_PARTS: usize = 5;
@@ -70,7 +70,9 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/api/sms/jobs",
-            post(schedule).layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES)),
+            get(jobs::list)
+                .post(schedule)
+                .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES)),
         )
         .route(
             "/api/sms/recipients",

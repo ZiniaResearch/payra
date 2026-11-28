@@ -1,8 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::{FromRow, PgConnection, PgPool, Row, postgres::PgRow};
+use sqlx::{
+    FromRow, PgConnection, PgPool, Postgres, QueryBuilder, Row, postgres::PgRow, types::Json,
+};
 use uuid::Uuid;
 
+use super::jobs::{JOBS_PER_PAGE, JobList, JobSort, JobStatus, ListedJob};
 use crate::modules::auth::AccessIdentity;
 
 const SMS_GATEWAY_LOCK: i64 = i64::from_be_bytes(*b"smsclaim");
@@ -113,6 +116,103 @@ pub(super) async fn insert_jobs(
     .bind(send_times)
     .fetch_all(connection)
     .await
+}
+
+/// Reads a page and its exact count with one statement and one snapshot.
+pub(super) async fn list_jobs(
+    pool: &PgPool,
+    account_id: Uuid,
+    options: &JobList,
+) -> Result<(i64, Vec<ListedJob>), sqlx::Error> {
+    // Allow the page to use the history index and fetch a few rows independently
+    // of the exact count. Both reads still use the same filters and snapshot.
+    let mut query = QueryBuilder::<Postgres>::new(
+        "WITH matching AS NOT MATERIALIZED (
+             SELECT job.id, job.created_at, job.send_at, job.recipient_phone,
+                    job.message_text, contact.name AS recipient_name,
+                    CASE WHEN job.status = 'queued' AND job.send_by <= statement_timestamp()
+                         THEN 'expired' ELSE job.status END AS status
+             FROM sms_jobs AS job
+             LEFT JOIN sms_recipients AS contact
+                ON contact.account_id = job.account_id AND contact.phone = job.recipient_phone
+             WHERE job.account_id = ",
+    );
+    query
+        .push_bind(account_id)
+        .push(" AND job.status <> 'cancelled'");
+    if let Some(status) = options.status {
+        query.push(match status {
+            JobStatus::Queued => {
+                " AND job.status = 'queued' AND job.send_by > statement_timestamp()"
+            }
+            JobStatus::Sending => " AND job.status = 'sending'",
+            JobStatus::Sent => " AND job.status = 'sent'",
+            JobStatus::Failed => " AND job.status = 'failed'",
+            JobStatus::Partial => " AND job.status = 'partial'",
+            JobStatus::Unknown => " AND job.status = 'unknown'",
+            JobStatus::Expired => {
+                " AND (job.status = 'expired'
+                    OR (job.status = 'queued' AND job.send_by <= statement_timestamp()))"
+            }
+        });
+    }
+    if let Some(prefix) = &options.prefix {
+        query
+            .push(" AND job.recipient_phone LIKE ")
+            .push_bind(format!("+88{prefix}%"));
+    }
+    if let Some(search) = &options.search {
+        query
+            .push(" AND (job.message_text ILIKE ")
+            .push_bind(search.pattern.as_str())
+            .push(" ESCAPE '!' OR contact.name ILIKE ")
+            .push_bind(search.pattern.as_str())
+            .push(" ESCAPE '!'");
+        if let Some(phone) = search.phone.as_deref() {
+            query
+                .push(" OR strpos(job.recipient_phone, ")
+                .push_bind(phone)
+                .push(") > 0");
+        }
+        query.push(")");
+    }
+
+    let order = match options.sort {
+        JobSort::Newest => "created_at DESC, id DESC",
+        JobSort::RecipientAsc => {
+            "recipient_name IS NULL, lower(recipient_name) ASC, recipient_phone ASC, id ASC"
+        }
+        JobSort::RecipientDesc => {
+            "recipient_name IS NULL, lower(recipient_name) DESC, recipient_phone DESC, id ASC"
+        }
+        JobSort::ScheduledAtAsc => "send_at ASC, id ASC",
+        JobSort::ScheduledAtDesc => "send_at DESC, id DESC",
+    };
+    query
+        .push("), page AS (SELECT * FROM matching ORDER BY ")
+        .push(order)
+        .push(" LIMIT ")
+        .push_bind(JOBS_PER_PAGE)
+        .push(" OFFSET ")
+        .push_bind(options.offset)
+        .push(
+            ") SELECT (SELECT count(*) FROM matching),
+                      COALESCE((SELECT json_agg(json_build_object(
+                          'id', id,
+                          'recipient', json_build_object('phone', recipient_phone, 'name', recipient_name),
+                          'message', message_text,
+                          'send_at', send_at,
+                          'status', status
+                      ) ORDER BY ",
+        )
+        .push(order)
+        .push(") FROM page), '[]'::json)");
+
+    let (total, Json(jobs)) = query
+        .build_query_as::<(i64, Json<Vec<ListedJob>>)>()
+        .fetch_one(pool)
+        .await?;
+    Ok((total, jobs))
 }
 
 pub(super) async fn lock_gateway(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
