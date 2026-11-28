@@ -37,7 +37,7 @@ function ScheduleMessageForm({ sessionId }: { sessionId: string }) {
 		() => new Set(),
 	);
 	const [sendTimes, setSendTimes] = useState(INITIAL_SEND_TIMES);
-	const schedule = useScheduleSms();
+	const schedule = useScheduleSms(sessionId);
 	const pendingRecipientChanges = useIsMutating({
 		mutationKey: savedRecipientChangeKey(sessionId),
 	});

@@ -5,7 +5,7 @@ import {
 	SessionRecoveredError,
 } from "@/modules/auth/refresh";
 import { authenticatedRequest, readApiErrorCode } from "@/shared/api/request";
-import { savedRecipientsQueryOptions } from "./queries";
+import { messageJobsQueryKey, savedRecipientsQueryOptions } from "./queries";
 import {
 	parseSavedRecipient,
 	RECIPIENTS_PATH,
@@ -34,6 +34,9 @@ function useUpdateRecipientsCache(sessionId: string) {
 		queryClient.setQueryData(queryKey, (current) =>
 			current ? update(current) : current,
 		);
+		void queryClient.invalidateQueries({
+			queryKey: messageJobsQueryKey(sessionId),
+		});
 	};
 }
 
@@ -177,7 +180,8 @@ export function recipientErrorMessage(
 }
 
 /** Saves a schedule once and exposes the request state to the composer. */
-export function useScheduleSms() {
+export function useScheduleSms(sessionId: string) {
+	const queryClient = useQueryClient();
 	return useMutation({
 		networkMode: "always",
 		retry: false,
@@ -185,6 +189,11 @@ export function useScheduleSms() {
 		mutationFn: async (input: ScheduleInput) => {
 			const result = await saveSchedule(input);
 			if (result._tag === "error") throw result.error;
+		},
+		onSuccess: () => {
+			void queryClient.invalidateQueries({
+				queryKey: messageJobsQueryKey(sessionId),
+			});
 		},
 	});
 }
