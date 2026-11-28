@@ -1,9 +1,10 @@
-import { RiDeleteBinLine, RiPencilLine, RiSearchLine } from "@remixicon/react";
+import { RiEditLine, RiSearchLine } from "@remixicon/react";
 import { useQuery } from "@tanstack/react-query";
 import {
 	type Dispatch,
 	type KeyboardEvent,
 	type SetStateAction,
+	useEffect,
 	useId,
 	useMemo,
 	useRef,
@@ -14,7 +15,6 @@ import {
 	GridListItem,
 	Group,
 	Input,
-	Pressable,
 	type Selection,
 } from "react-aria-components";
 import { Avatar } from "@/components/base/avatar/avatar";
@@ -32,6 +32,13 @@ import { Pagination } from "@/components/base/pagination/pagination";
 import { toast } from "@/components/base/toast/toast";
 import { cx } from "@/utils/cx";
 import {
+	DELETED_DISPLAY_TIME_MS,
+	InlineDeleteAction,
+	isDeletingRow,
+	RowActionButton,
+	type RowDeletePhase,
+} from "./InlineDeleteAction";
+import {
 	recipientErrorMessage,
 	useDeleteRecipient,
 	useSaveRecipient,
@@ -48,6 +55,7 @@ import {
 	SAVED_RECIPIENT_LIMIT_MESSAGE,
 	type SavedRecipient,
 } from "./recipient";
+import { getRecipientAccent } from "./recipient-accent";
 import { ScheduleRecipientEditor } from "./ScheduleRecipientEditor";
 
 const RECIPIENTS_PER_PAGE = 10;
@@ -55,56 +63,27 @@ const EMPTY_RECIPIENTS: readonly SavedRecipient[] = [];
 const ADD_RECIPIENT_KEY = "add-recipient";
 const ROW_CLASS =
 	"grid min-w-0 content-center rounded-lg px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-border-focus-ring";
-const RECIPIENT_ACTION_CLASS =
-	"bg-transparent text-text-primary hover:bg-transparent active:bg-transparent disabled:bg-transparent disabled:text-text-primary";
-const RECIPIENT_ACCENTS = [
-	{
-		tone: "blue",
-		nameClassName: "text-status-blue-text",
-		chipClassName: "bg-status-blue-background/75",
-	},
-	{
-		tone: "purple",
-		nameClassName: "text-status-purple-text",
-		chipClassName: "bg-status-purple-background/75",
-	},
-	{
-		tone: "cyan",
-		nameClassName: "text-status-cyan-text",
-		chipClassName: "bg-status-cyan-background/75",
-	},
-	{
-		tone: "lime",
-		nameClassName: "text-status-lime-text",
-		chipClassName: "bg-status-lime-background/75",
-	},
-	{
-		tone: "rose",
-		nameClassName: "text-status-rose-text",
-		chipClassName: "bg-status-rose-background/75",
-	},
-] as const;
-
-function getRecipientAccent(id: string) {
-	const suffix = Number.parseInt(id.slice(-4), 16);
-	return (
-		RECIPIENT_ACCENTS[suffix % RECIPIENT_ACCENTS.length] ?? RECIPIENT_ACCENTS[0]
-	);
-}
 
 function RecipientRow({
 	recipient,
+	deletePhase,
 	onEdit,
-	onDelete,
+	onRequestDelete,
+	onCancelDelete,
+	onConfirmDelete,
 }: {
 	recipient: SavedRecipient;
-	onEdit: ((recipient: SavedRecipient) => void) | undefined;
-	onDelete: ((id: RecipientId) => void) | undefined;
+	deletePhase: RowDeletePhase | undefined;
+	onEdit: (() => void) | undefined;
+	onRequestDelete: (() => void) | undefined;
+	onCancelDelete: () => void;
+	onConfirmDelete: () => void;
 }) {
 	const { id, name, phone } = recipient;
 	const localPhone = localRecipientPhone(phone);
 	const label = name ?? localPhone;
 	const accent = getRecipientAccent(id);
+	const isDeleting = isDeletingRow(deletePhase);
 	const initials = name
 		?.split(/\s+/, 2)
 		.map((word) => word[0])
@@ -118,10 +97,11 @@ function RecipientRow({
 			className={({ isSelected }) =>
 				cx(
 					ROW_CLASS,
-					"cursor-pointer",
-					isSelected
-						? "bg-background-tertiary-hover/60 hover:bg-background-tertiary-hover/80"
-						: "hover:bg-background-tertiary-hover/30",
+					!isDeleting && "cursor-pointer",
+					!isDeleting &&
+						(isSelected
+							? "bg-background-tertiary-hover/60 hover:bg-background-tertiary-hover/80"
+							: "hover:bg-background-tertiary-hover/30"),
 				)
 			}
 		>
@@ -147,34 +127,20 @@ function RecipientRow({
 					</bdi>
 				</div>
 				<div className="flex shrink-0 items-center gap-1">
-					<Pressable isDisabled={!onEdit} onPress={() => onEdit?.(recipient)}>
-						<Button
-							variant="ghost"
-							size="small"
-							iconOnly
-							leadingIcon={RiPencilLine}
-							aria-label={`Edit ${label}`}
-							className={cx(
-								RECIPIENT_ACTION_CLASS,
-								"hover:text-status-blue-text focus-visible:text-status-blue-text",
-							)}
-							disabled={!onEdit}
-						/>
-					</Pressable>
-					<Pressable isDisabled={!onDelete} onPress={() => onDelete?.(id)}>
-						<Button
-							variant="ghost"
-							size="small"
-							iconOnly
-							leadingIcon={RiDeleteBinLine}
-							aria-label={`Delete ${label}`}
-							className={cx(
-								RECIPIENT_ACTION_CLASS,
-								"hover:text-status-rose-text focus-visible:text-status-rose-text disabled:hover:text-status-rose-text",
-							)}
-							disabled={!onDelete}
-						/>
-					</Pressable>
+					<RowActionButton
+						icon={RiEditLine}
+						label="Edit"
+						aria-label={`Edit recipient ${label}`}
+						disabled={!onEdit || isDeleting}
+						onPress={onEdit}
+					/>
+					<InlineDeleteAction
+						subject={`recipient ${label}`}
+						phase={deletePhase}
+						onRequest={onRequestDelete}
+						onCancel={onCancelDelete}
+						onConfirm={onConfirmDelete}
+					/>
 				</div>
 			</div>
 		</GridListItem>
@@ -233,6 +199,11 @@ type RecipientEditor =
 	| { readonly kind: "add"; readonly phone: string }
 	| { readonly kind: "edit"; readonly recipient: SavedRecipient };
 
+type RecipientDeletion = {
+	readonly recipient: SavedRecipient;
+	readonly phase: RowDeletePhase;
+};
+
 /** Searches and saves contacts, and edits the schedule draft's selection. */
 export function ScheduleRecipients({
 	sessionId,
@@ -242,20 +213,44 @@ export function ScheduleRecipients({
 	const savedRecipients = useQuery(savedRecipientsQueryOptions(sessionId));
 	const saveRecipient = useSaveRecipient(sessionId);
 	const updateRecipient = useUpdateRecipient(sessionId);
-	const deleteRecipient = useDeleteRecipient(sessionId, removeRecipient);
+	const deleteRecipient = useDeleteRecipient(sessionId, removeFromSelection);
 	const isSaving = saveRecipient.isPending || updateRecipient.isPending;
-	const isChangingRecipients = isSaving || deleteRecipient.isPending;
+	const [deletions, setDeletions] = useState<
+		ReadonlyMap<RecipientId, RecipientDeletion>
+	>(() => new Map());
+	const deleteTimers = useRef(
+		new Map<RecipientId, ReturnType<typeof setTimeout> | undefined>(),
+	);
 	const recipients = savedRecipients.data ?? EMPTY_RECIPIENTS;
 	const recipientsById = useMemo(
 		() =>
 			new Map<string, SavedRecipient>(recipients.map((row) => [row.id, row])),
 		[recipients],
 	);
+	const visibleRecipients = useMemo(() => {
+		// Keep feedback visible after the server-confirmed contact leaves the cache.
+		const removed = Array.from(deletions.values()).flatMap(
+			({ recipient, phase }) =>
+				isDeletingRow(phase) && !recipientsById.has(recipient.id)
+					? [recipient]
+					: [],
+		);
+		return removed.length
+			? [...recipients, ...removed].sort((a, b) =>
+					a.phone.localeCompare(b.phone),
+				)
+			: recipients;
+	}, [deletions, recipients, recipientsById]);
 	const [editor, setEditor] = useState<RecipientEditor>();
 	const draftPhone = editor?.kind === "add" ? editor.phone : undefined;
 	const editedRecipient =
 		editor?.kind === "edit" ? editor.recipient : undefined;
 	const editorKey = draftPhone ? ADD_RECIPIENT_KEY : editedRecipient?.id;
+	const disabledKeys: string[] = [];
+	for (const [id, { phase }] of deletions) {
+		if (isDeletingRow(phase)) disabledKeys.push(id);
+	}
+	if (editorKey) disabledKeys.push(editorKey);
 	const editorError =
 		editor &&
 		(editor.kind === "edit" ? updateRecipient.error : saveRecipient.error);
@@ -268,19 +263,31 @@ export function ScheduleRecipients({
 	const listRef = useRef<HTMLDivElement>(null);
 	const listId = useId();
 
+	useEffect(() => {
+		const timers = deleteTimers.current;
+		return () => {
+			for (const timer of timers.values()) {
+				if (timer !== undefined) clearTimeout(timer);
+			}
+			timers.clear();
+		};
+	}, []);
+
 	const matches = useMemo(() => {
 		const nameQuery = query.trim().toLocaleLowerCase();
-		if (!nameQuery) return recipients;
+		if (!nameQuery) return visibleRecipients;
 
 		const phoneQuery = compactRecipientPhone(query);
 		if (/^\+?[0-9]+$/.test(phoneQuery)) {
 			// The normalized +880 number already ends in the local 01… number.
-			return recipients.filter(({ phone }) => phone.includes(phoneQuery));
+			return visibleRecipients.filter(({ phone }) =>
+				phone.includes(phoneQuery),
+			);
 		}
-		return recipients.filter(({ name }) =>
+		return visibleRecipients.filter(({ name }) =>
 			name?.toLocaleLowerCase().includes(nameQuery),
 		);
-	}, [query, recipients]);
+	}, [query, visibleRecipients]);
 
 	const phoneToAdd = normalizeRecipientPhone(query);
 	const newPhone =
@@ -309,19 +316,20 @@ export function ScheduleRecipients({
 	}
 
 	function changePage(nextPage: number) {
-		if (isChangingRecipients) return;
+		if (isSaving) return;
 		setPage(nextPage);
 		setEditor(undefined);
 	}
 
 	function openNewRecipient() {
-		if (!addPhone || draftPhone || isChangingRecipients) return;
+		if (!addPhone || draftPhone || isSaving) return;
 		saveRecipient.reset();
 		setPage(totalPages);
 		setEditor({ kind: "add", phone: addPhone });
 	}
 
 	function openExistingRecipient(recipient: SavedRecipient) {
+		clearDeletion(recipient.id);
 		updateRecipient.reset();
 		setEditor({ kind: "edit", recipient });
 	}
@@ -333,7 +341,7 @@ export function ScheduleRecipients({
 	}
 
 	function changeSelection(selection: Selection) {
-		if (isChangingRecipients || selection === "all") return;
+		if (isSaving || selection === "all") return;
 		if (selection.has(ADD_RECIPIENT_KEY)) {
 			openNewRecipient();
 			return;
@@ -350,13 +358,17 @@ export function ScheduleRecipients({
 		}
 	}
 
-	function removeRecipient(id: RecipientId) {
+	function removeFromSelection(id: RecipientId) {
 		setSelectedRecipients((current) => {
 			if (!current.has(id)) return current;
 			const next = new Set(current);
 			next.delete(id);
 			return next;
 		});
+	}
+
+	function removeRecipient(id: RecipientId) {
+		removeFromSelection(id);
 		inputRef.current?.focus();
 	}
 
@@ -370,10 +382,47 @@ export function ScheduleRecipients({
 		inputRef.current?.focus();
 	}
 
-	function deleteSavedRecipient(id: RecipientId) {
-		deleteRecipient.mutate(id, {
-			onError: (error) => toast.error(recipientErrorMessage(error, "delete")),
+	function setDeletePhase(recipient: SavedRecipient, phase: RowDeletePhase) {
+		setDeletions((current) =>
+			new Map(current).set(recipient.id, { recipient, phase }),
+		);
+	}
+
+	function clearDeletion(id: RecipientId) {
+		if (deleteTimers.current.has(id)) return;
+		setDeletions((current) => {
+			if (!current.has(id)) return current;
+			const next = new Map(current);
+			next.delete(id);
+			return next;
 		});
+	}
+
+	async function deleteSavedRecipient(recipient: SavedRecipient) {
+		const { id } = recipient;
+		const timers = deleteTimers.current;
+		if (deletions.get(id)?.phase !== "confirm" || timers.has(id)) return;
+		// A pending request reserves its row until a response arrives.
+		timers.set(id, undefined);
+		setDeletePhase(recipient, "deleting");
+		try {
+			await deleteRecipient.mutateAsync(id);
+		} catch (error) {
+			if (timers.delete(id)) {
+				clearDeletion(id);
+				toast.error(recipientErrorMessage(error, "delete"));
+			}
+			return;
+		}
+		if (!timers.has(id)) return;
+		setDeletePhase(recipient, "deleted");
+		timers.set(
+			id,
+			setTimeout(() => {
+				timers.delete(id);
+				clearDeletion(id);
+			}, DELETED_DISPLAY_TIME_MS),
+		);
 	}
 
 	function saveNewRecipient(fields: RecipientFields) {
@@ -427,11 +476,13 @@ export function ScheduleRecipients({
 
 	return (
 		<div className="flex flex-col gap-2">
-			<TextField
-				value={query}
-				onChange={changeQuery}
-				isReadOnly={isChangingRecipients}
-			>
+			{Array.from(deletions, ([id, { phase }]) => (
+				<output key={id} className="sr-only">
+					{phase === "deleting" && "Deleting recipient…"}
+					{phase === "deleted" && "Recipient deleted."}
+				</output>
+			))}
+			<TextField value={query} onChange={changeQuery} isReadOnly={isSaving}>
 				<Label>Recipients</Label>
 				<Group
 					className={(state) =>
@@ -484,7 +535,7 @@ export function ScheduleRecipients({
 				keyboardNavigationBehavior={editor ? "tab" : "arrow"}
 				shouldSelectOnPressUp
 				disabledBehavior="selection"
-				disabledKeys={editorKey ? [editorKey] : []}
+				disabledKeys={disabledKeys}
 				selectedKeys={selectedRecipients}
 				onSelectionChange={changeSelection}
 				className="grid gap-1 rounded-xl border border-border-button-default bg-background-primary-default p-1 outline-none"
@@ -546,12 +597,17 @@ export function ScheduleRecipients({
 						<RecipientRow
 							key={recipient.id}
 							recipient={recipient}
-							onEdit={isChangingRecipients ? undefined : openExistingRecipient}
-							onDelete={
-								isChangingRecipients || editor
-									? undefined
-									: deleteSavedRecipient
+							deletePhase={deletions.get(recipient.id)?.phase}
+							onEdit={
+								isSaving ? undefined : () => openExistingRecipient(recipient)
 							}
+							onRequestDelete={
+								isSaving || editor
+									? undefined
+									: () => setDeletePhase(recipient, "confirm")
+							}
+							onCancelDelete={() => clearDeletion(recipient.id)}
+							onConfirmDelete={() => void deleteSavedRecipient(recipient)}
 						/>
 					),
 				)}
