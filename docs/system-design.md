@@ -18,8 +18,9 @@ and acknowledgment of the gateway's report.
 **Messages** reads account-scoped jobs, 10 per page, with search, status and
 phone-prefix filters, sortable columns, and a details drawer. Failed, partially
 sent, unknown, and expired jobs can open a new Schedule SMS draft one at a time.
-Persisted job edits, credits, payments, consent, carrier delivery
-receipts, and production deployment remain planned.
+Users can edit a queued job’s message and send time, or delete eligible jobs
+individually or through the current page’s checkboxes. Credits, payments,
+consent, carrier delivery receipts, and production deployment remain planned.
 
 ## Frontend navigation and loading
 
@@ -44,7 +45,7 @@ Missing/expired access uses the shared lock/recheck/signed-refresh/retry flow. T
 | Area | Behavior |
 | --- | --- |
 | Accounts | The first Google sign-in creates a personal account. Each account owns its recipients, schedules, orders, and credit balance. |
-| Scheduling | Each submission can select multiple recipients and up to five send times. Each recipient/time pair creates an SMS job. Persisted editing and cancellation are planned. |
+| Scheduling | Each submission can select multiple recipients and up to five send times. Each recipient/time pair creates an SMS job. Queued jobs support message and time edits. Jobs outside the Sending status support permanent deletion. |
 | Bundles | Small, Mid, and Large are one-time purchases. Each adds a fixed number of credits to the same balance. Customers can buy another full bundle at any balance. |
 | Payments | Customers pay in BDT through bKash or Nagad on hosted checkout. A verified payment grants credits. |
 | Status | Messages shows each job's current status, with the gateway's send result separate from any future carrier delivery receipt. |
@@ -87,9 +88,9 @@ flowchart LR
 - Payra validates that every selected contact belongs to the signed-in account.
   It saves the entire batch together and copies the recipients' phone numbers to
   the jobs. Editing or removing a contact leaves previously scheduled jobs intact.
-- Each job can be claimed within six hours of its original scheduled time.
-  The original `send_at` stays fixed; `next_attempt_at` moves when Payra
-  requeues an eligible first attempt. See the
+- Each job can be claimed within six hours of its scheduled time. Editing the
+  time on a queued job resets that window and the next attempt time. An
+  automatic retry moves only `next_attempt_at`. See the
   [dispatch flow](architecture.md#sms-scheduling-and-dispatch).
 
 ### Planned
@@ -100,8 +101,8 @@ flowchart LR
 - Queue only for an active, opted-in recipient. Record consent for the account
   and phone number, require new consent after a number change, and check
   opt-outs again before dispatch.
-- Allow edits or cancellation before claim. An edit revalidates the final body,
-  consent, and time. Add atomic credit adjustments once the ledger exists.
+- Recheck consent on edits and apply credit adjustments atomically once the
+  consent and credit features are in place.
 - Add a submission key so a retry after an unconfirmed save cannot duplicate
   jobs. See [safe retries](apis.md#deferred-safe-retries-for-schedule-sms).
 
@@ -117,10 +118,10 @@ The credit ledger is an append-only record of changes. A balance row holds the c
 | Verified purchase of a bundle of `n` credits | +n | 0 |
 | Queue one message | −1 | +1 |
 | Provider accepts the message | 0 | −1 |
-| Queued message cancelled, expired, or definitively failed before acceptance | +1 | −1 |
+| Queued message deleted, expired, or definitively failed before acceptance | +1 | −1 |
 | Provider outcome is unknown | 0 | 0 |
 
-For example, after buying 25 credits and scheduling three texts, a customer has 22 available and three reserved. Cancelling one gives them 23 available and two reserved. Once the provider accepts a text, that reservation is consumed even if the carrier later reports it undelivered. Show this rule alongside the balance and send history.
+For example, after buying 25 credits and scheduling three texts, a customer has 22 available and three reserved. Deleting one before it sends gives them 23 available and two reserved. Once the provider accepts a text, that reservation is consumed even if the carrier later reports it undelivered. Show this rule alongside the balance and send history.
 
 Each purchase grants credits once. Each job gets one reservation for its
 segment cost and one eventual settlement, either consumption or release.
@@ -172,14 +173,14 @@ PostgreSQL and is no longer eligible for a claim. Messages omits cancelled jobs.
 These are release acceptance criteria. See
 [auth/profile manual checks](auth.md#manual-verification) and
 [gateway release checks](android-gateway.md#local-testing-and-release-work).
-Billing, consent, and cancellation checks become runnable as those features
+Billing and consent checks become runnable as those features
 are built.
 
 - Two customers can sign in using the Google button, and each can access only their own recipients, orders, balances, and messages. A repeat sign-in with the same Google account reuses the existing Payra account.
 - Two tabs with expired access share one refresh. A refresh cookie sent without the registered browser key fails. Proofs cover method, exact URL, timestamp, session ID, and the cookie token's SHA-256 hash. The counter stays in the signed refresh JWT/database. A used refresh token with a valid recent matching proof revokes its session, including an exact duplicate of an accepted request. An old proof paired with a newer token fails without revocation. See [manual checks](auth.md#manual-verification).
 - Logout works after access expiry and blocks subsequent refreshes for that login. Credit reservations check for an active session.
 - Both wallets complete a real test checkout after sandbox testing. Duplicate confirmations grant one bundle. Cancelled payments and mismatched amounts grant zero credits.
-- With one credit left, two concurrent scheduling requests produce one scheduled text. Cancellation restores the credit once.
+- With one credit left, two concurrent scheduling requests produce one scheduled text. Deleting it before it sends restores the credit once.
 - A test SMS reaches an opted-in phone. An opted-out recipient results in zero provider submissions. Accounts and the application have send limits.
 - Restarting the deployed services preserves schedules, jobs, and balances.
   Queued jobs resume within their send window, and Android recovers its

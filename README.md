@@ -13,8 +13,9 @@ phone.
 
 **Messages** reads account-scoped jobs and their current statuses, 10 per page.
 The table supports search, filters, sorting, viewing the full message, and
-starting a fresh schedule from an eligible job. Jobs can be deleted outside
-the Sending status. Job editing, credits, payments, recipient consent, and
+starting a fresh schedule from an eligible job. Queued jobs support message and
+time edits. Jobs outside the Sending status can be deleted individually or
+in batches on the current page. Credits, payments, recipient consent, and
 production deployment are planned.
 Analytics and Buy Credits are page shells.
 

@@ -29,8 +29,9 @@ Implemented:
 - A separate Rust scheduler wakes the Android gateway when an SMS is due.
   Android claims one job, sends it through the selected SIM, reports the result,
   and waits for Payra's acknowledgment before taking another job.
-- **Messages** reads current job statuses through the account-scoped list API
-  with server-side search, filters, sorting, and pagination.
+- **Messages** reads account-scoped history with server-side search, filters,
+  sorting, and pagination. It supports queued edits, individual and bulk
+  deletion, and starting a new draft from an eligible job.
 - PostgreSQL 18 Compose service and migrations for accounts, sessions, profiles,
   SMS recipients, jobs, and send attempts.
 
@@ -42,7 +43,6 @@ Deferred:
 | Workspace/settings/support | Sidebar UI is installed; product actions are not connected or persisted. |
 | Profile | No standalone `/profile` page, avatar cropping tools, or custom cover uploads. |
 | Sign-in routing | Redirecting signed-in browsers away from `/login` and requiring sign-out before a new login are planned, not enforced yet. |
-| Message history | Persisted job editing is pending. |
 | Product pages | `/` is a public placeholder; `/analytics` and `/billing` are page shells. Pricing, consent, credits, and payments remain planned. |
 | Scheduling safeguards | Idempotent schedule submissions, automatic expiry transitions, and carrier delivery receipts are deferred. |
 | Deployment/hardening | No application Dockerfiles/Caddy stack, migration subcommand, auth rate limits, or automated auth regression coverage. |
@@ -182,11 +182,12 @@ server/
         │   └── deletion.rs     Browser proof and account deletion
         └── sms/
             ├── routes.rs       Browser scheduling and recipient route registration
-            ├── jobs.rs         Browser job list and query validation
+            ├── jobs.rs         Browser job history, edits, and deletion
             ├── recipients.rs   Saved contact CRUD and validation
             ├── repository.rs   Account-scoped writes, claims, and queue notification
             ├── gateway.rs      Gateway authentication, WebSocket, claim and result routes
             ├── results.rs      Attempt acknowledgment and retry policy
+            ├── scheduling.rs   Shared message and time validation
             └── ...             Phone normalization and SMS part counting
 ```
 
@@ -242,10 +243,11 @@ ui/src/
 │   │   └── AnalyticsPage.tsx        Initially empty
 │   ├── messages/
 │   │   ├── MessagesPage.tsx         BoardUI table, filters, and independent loading
-│   │   ├── MessageDrawer.tsx        Read and copy the full SMS
+│   │   ├── MessageDrawer.tsx        SMS details and queued edits
+│   │   ├── DeleteSelectedMessages.tsx  Bulk deletion confirmation and results
 │   │   ├── ScheduleMessagePage.tsx  Scheduling form and submission feedback
 │   │   ├── queries.ts              Session-scoped saved contacts and job pages
-│   │   └── mutations.ts             Contact writes and schedule submission
+│   │   └── mutations.ts            Contact and job writes with cache refresh
 │   └── billing/
 │       └── BuyCreditsPage.tsx       Empty credits shell
 ├── components/                      Source-owned BoardUI application/base/foundations
@@ -288,9 +290,12 @@ pathless protected layout. Trailing slashes are normalized for sidebar selection
   profile. TanStack Query caches each combination of session, search, filters,
   order, and page. Searching is debounced; uncached requests put BoardUI
   skeletons in the table body. The details drawer shows the full SMS and eligible
-  jobs can seed a fresh Schedule SMS draft.
+  jobs can seed a fresh Schedule SMS draft using the stored phone number and
+  message. The draft selects a matching saved contact or offers to add the
+  number. Edit and Delete refresh history after the request. Bulk deletion
+  uses the same route for each job and refreshes history once per batch.
 
-`/profile`, `/messages/:messageId`, and `/recipients` remain planned protected
+`/profile` and `/recipients` remain planned protected
 pages; pricing and `/consent/:token` are planned public pages. Add read/write files
 only when needed. The existing profile API does not mean a `/profile` page exists.
 
@@ -353,7 +358,7 @@ are stored.
 | Table | Responsibility |
 | --- | --- |
 | `sms_recipients` | Saved contacts with a normalized Bangladeshi mobile number, optional name, and unique `(account_id, phone)`. Recipient writes lock the account before the session and serialize the 30-contact cap check. |
-| `sms_jobs` | One SMS per recipient and scheduled instant, scoped to the owning account. Stores the phone and text, original `send_at`, current `next_attempt_at`, six-hour `send_by`, and current status. Jobs do not reference the contact row or store its name; contact edits and deletes leave existing jobs intact. |
+| `sms_jobs` | One SMS per recipient and scheduled instant, scoped to the owning account. Stores the phone and text, scheduled `send_at`, current `next_attempt_at`, six-hour `send_by`, and current status. The list looks up the current contact name by account and stored phone number. |
 | `sms_attempts` | One current or latest attempt row per job: attempt number, claim time, and optional result. A partial unique index permits only one open claim across the queue. A new attempt replaces the previous attempt details. |
 
 1. **Save.** `POST /api/sms/jobs` verifies the account's selected recipients and
@@ -378,18 +383,23 @@ are stored.
    or `unknown` result can retry within `send_by`, the transaction returns the
    job to `queued`, updates `next_attempt_at`, and wakes the scheduler.
 
+Browser edits and deletes check the live session and ownership in the same
+transaction that locks the job. An edit applies only while it is queued and
+within its window. Changing the send time updates `send_at`, `next_attempt_at`,
+and `send_by` together. Delete cascades to the linked attempt and rejects jobs
+that are sending. An edit that moves the time or a delete of a queued job
+notifies the scheduler on commit.
+
 The [system design](system-design.md#message-lifecycle) defines the implemented
 statuses and how a send result differs from a delivery receipt.
 
 ### Planned product work
 
-1. **Message editing.** Persist queued-job edits through an account-scoped
-   endpoint.
-2. **Credits.** Check and record credits in the same transaction that saves
+1. **Credits.** Check and record credits in the same transaction that saves
    jobs; a gateway retry reuses the original job and must not charge again.
-   Settlement and cancellation rules are described in
+   Credit settlement and release are described in
    [system design](system-design.md#credit-lifecycle).
-3. **Payments.** Verify checkout with the provider, then confirm the order and
+2. **Payments.** Verify checkout with the provider, then confirm the order and
    grant credits once in one database transaction. Reconcile delayed provider
    notifications. Use exact integer minor units for payment amounts.
 
@@ -529,6 +539,8 @@ Before merging:
   accounts.
 - [ ] Verify Messages account isolation, pagination
   and filters, and that a real job's saved status appears in the list.
+- [ ] Verify queued edits, a claim racing an edit or delete, bulk deletion with
+  a partial result, and Reschedule after the contact has been removed.
 - [ ] Review intended files; exclude real environment/browser secrets, build
   output, and unrelated user work.
 - [ ] Commit/merge only when requested and checks are accepted.

@@ -20,6 +20,7 @@
 | DELETE | `/api/sms/recipients/{recipient_id}` | Remove a saved recipient from the signed-in account’s list. |
 | GET | `/api/sms/jobs` | List the signed-in account’s jobs, 10 per page. |
 | POST | `/api/sms/jobs` | Save one job per recipient and send time in a single transaction. |
+| PATCH | `/api/sms/jobs/{job_id}` | Edit the message or send time of an owned queued job. |
 | DELETE | `/api/sms/jobs/{job_id}` | Permanently remove an owned job and its attempt while it is not sending. |
 | WebSocket | `/api/sms/gateway/ws` | Authenticate the Android gateway and deliver `work_available` notices. |
 | POST | `/api/sms/gateway/jobs/claim` | Return the gateway’s outstanding assignment or claim one due SMS job. |
@@ -34,9 +35,9 @@ check the active session and use the shared browser Origin rules.
 
 `GET /api/sms/jobs` returns `200 OK` with `{ page, total, jobs }` and
 `Cache-Control: no-store`. Each job is `{ id, recipient: { phone, name },
-message, send_at, status }`. `send_at` is an RFC 3339 timestamp; `phone` is the
-number saved with the job and `name` is `null` if there is no matching named
-contact on the account.
+message, send_at, status }`. `send_at` is an RFC 3339 timestamp. The job stores
+the phone number. The name comes from the account’s current contact with that
+number and is `null` when the contact is missing or unnamed.
 
 | Query parameter | Behavior |
 | --- | --- |
@@ -61,10 +62,28 @@ Payra copies each contact's current number into the jobs and saves one job per
 recipient and send time. If any selected contact is unavailable, no jobs are
 saved. A successful save returns `201 Created` with `{ job_ids }`.
 
+`PATCH /api/sms/jobs/{job_id}` accepts `message`, `send_at`, or both. The job
+must still be queued and within its send window. The message follows the same
+five-part limit as scheduling. A new send time must be at least 10 minutes ahead
+at minute precision. It becomes both `send_at` and `next_attempt_at`, with
+`send_by` six hours later. The scheduler is notified on commit when the time
+changes. The recipient and any existing attempt are retained. Success returns
+`204 No Content`. An ineligible job returns `409 sms_job_not_queued`. A missing
+job or a job owned by another account returns `404 sms_job_not_found`.
+
 `DELETE /api/sms/jobs/{job_id}` returns `204 No Content` after deleting the job
 and its attempt. It returns `409 sms_job_sending` while the gateway is sending
 and `404 sms_job_not_found` if the job is missing or belongs to another account.
 Deleting a queued job wakes the scheduler on commit.
+
+**Delete selected** confirms once, then calls the same DELETE route for each
+selected job on the current page. Each deletion succeeds or fails independently.
+If a claim wins the race, the sending job stays in the list and the successful
+deletions still take effect.
+
+**Reschedule** prefills a new draft from a failed, partially sent, unknown,
+or expired job. If the phone number is missing from saved contacts, the draft
+offers to add it. Saving the draft uses `POST /api/sms/jobs` to create a new job.
 
 `GET /api/sms/recipients` returns all of the account's saved `{ id, phone, name }`
 entries ordered by phone. The Schedule SMS picker handles search and pagination
@@ -103,12 +122,7 @@ Payra allows two total attempts. It requeues a failed, partial, or unknown first
 
 These are the routes used for the earlier Bun mock tests.
 
-## Planned Payra SMS routes
-
-Persisted job editing is pending. Reschedule uses the existing
-`POST /api/sms/jobs` to create a new schedule.
-
-### Deferred: Safe retries for Schedule SMS
+## Deferred: Safe retries for Schedule SMS
 
 If `POST /api/sms/jobs` commits but the browser loses the response, submitting again can create duplicate jobs. When the outcome is unclear, the form should say it couldn’t confirm the schedule.
 

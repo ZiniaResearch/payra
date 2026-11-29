@@ -24,6 +24,9 @@ Kotlin app code is under `android-gateway/app/src/main/kotlin/com/payra/gateway/
 
 The phone saves a claim before sending and waits for acknowledgment before claiming again. A saved job can send without internet while the SIM is in service. Once Android records the outcome, the app clears the recipient and text from its job record. It keeps the pending report across restarts and retries the same report after a transient error or when the network returns. A matching acknowledgment clears the report and its part records.
 
+If a job is deleted after the server saves its result, a late replay still
+receives the matching acknowledgment so the phone can clear its pending report.
+
 The phone uses the same bearer key on all three routes. `sent` means Android
 reported send success for every SMS part. Recipient delivery requires a
 separate receipt, which Payra does not collect. The other outcomes are
