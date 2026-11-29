@@ -47,7 +47,7 @@ pub(super) async fn record_result(
         "SELECT attempt.attempt_number, attempt.result_status, job.status = 'sending' AS is_sending,
                 job.next_attempt_at, job.send_by, clock_timestamp() AS checked_at
          FROM sms_jobs AS job
-         JOIN sms_attempts AS attempt ON attempt.job_id = job.id
+         LEFT JOIN sms_attempts AS attempt ON attempt.job_id = job.id
          WHERE job.id = $1
          FOR UPDATE OF job",
     )
@@ -55,9 +55,13 @@ pub(super) async fn record_result(
     .fetch_optional(&mut *tx)
     .await?;
     let Some(assignment) = assignment else {
+        // A browser delete can win after a result was saved but before Android got its ACK.
+        return Ok(ResultRecord::Acknowledged);
+    };
+    let Some(current_attempt) = assignment.try_get::<Option<i32>, _>("attempt_number")? else {
         return Ok(ResultRecord::NotFound);
     };
-    if attempt != assignment.try_get::<i32, _>("attempt_number")? {
+    if attempt != current_attempt {
         return Ok(ResultRecord::Conflict);
     }
 
