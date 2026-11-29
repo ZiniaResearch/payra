@@ -2,6 +2,9 @@ import type { SortDirection } from "react-aria-components";
 import type { ChipColor } from "@/components/base/badges/chip";
 import { localRecipientPhone, normalizeRecipientPhone } from "./recipient";
 
+/** Browser API path for scheduling and managing SMS jobs. */
+export const SMS_JOBS_PATH = "/api/sms/jobs";
+
 /** Status labels and chip colors shared by the table, drawer, and filter. */
 export const messageStatusChips = {
 	queued: { label: "Queued", color: "blue" },
@@ -79,40 +82,40 @@ export interface MessageJobsView {
 	readonly sort?: MessageJobSort;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
 function parseJob(value: unknown): MessageJob | undefined {
+	if (!isRecord(value)) return undefined;
+	const { id, message, send_at: scheduledAt, status, recipient } = value;
 	if (
-		typeof value !== "object" ||
-		value === null ||
-		!("id" in value) ||
-		typeof value.id !== "string" ||
-		!("message" in value) ||
-		typeof value.message !== "string" ||
-		!("send_at" in value) ||
-		typeof value.send_at !== "string" ||
-		!Number.isFinite(Date.parse(value.send_at)) ||
-		!("status" in value) ||
-		!isMessageStatus(value.status) ||
-		!("recipient" in value) ||
-		typeof value.recipient !== "object" ||
-		value.recipient === null ||
-		!("phone" in value.recipient) ||
-		typeof value.recipient.phone !== "string" ||
-		!("name" in value.recipient) ||
-		(value.recipient.name !== null && typeof value.recipient.name !== "string")
+		typeof id !== "string" ||
+		typeof message !== "string" ||
+		typeof scheduledAt !== "string" ||
+		!Number.isFinite(Date.parse(scheduledAt)) ||
+		!isMessageStatus(status) ||
+		!isRecord(recipient)
 	) {
 		return undefined;
 	}
-	const { name, phone } = value.recipient;
+	const { name, phone } = recipient;
+	if (
+		typeof phone !== "string" ||
+		(name !== null && typeof name !== "string")
+	) {
+		return undefined;
+	}
 	const normalizedPhone = normalizeRecipientPhone(phone);
 	return {
-		id: value.id,
+		id,
 		recipient: {
 			name: name ?? undefined,
 			phone: normalizedPhone ? localRecipientPhone(normalizedPhone) : phone,
 		},
-		message: value.message,
-		scheduledAt: value.send_at,
-		status: value.status,
+		message,
+		scheduledAt,
+		status,
 	};
 }
 
@@ -121,26 +124,23 @@ export function parseMessageJobsPage(
 	value: unknown,
 	expectedPage: number,
 ): MessageJobsPage | undefined {
+	if (!isRecord(value)) return undefined;
+	const { page, total, jobs: rows } = value;
 	if (
-		typeof value !== "object" ||
-		value === null ||
-		!("page" in value) ||
-		value.page !== expectedPage ||
-		!("total" in value) ||
-		typeof value.total !== "number" ||
-		!Number.isSafeInteger(value.total) ||
-		!("jobs" in value) ||
-		!Array.isArray(value.jobs) ||
-		value.jobs.length > MESSAGE_JOBS_PER_PAGE ||
-		value.total < value.jobs.length
+		page !== expectedPage ||
+		typeof total !== "number" ||
+		!Number.isSafeInteger(total) ||
+		!Array.isArray(rows) ||
+		rows.length > MESSAGE_JOBS_PER_PAGE ||
+		total < rows.length
 	) {
 		return undefined;
 	}
 	const jobs: MessageJob[] = [];
-	for (const row of value.jobs) {
+	for (const row of rows) {
 		const job = parseJob(row);
 		if (!job) return undefined;
 		jobs.push(job);
 	}
-	return { total: value.total, jobs };
+	return { total, jobs };
 }

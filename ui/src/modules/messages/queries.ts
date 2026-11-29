@@ -1,6 +1,10 @@
 import { queryOptions } from "@tanstack/react-query";
 import { authenticatedRequest } from "@/shared/api/request";
-import { type MessageJobsView, parseMessageJobsPage } from "./message-job-list";
+import {
+	type MessageJobsView,
+	parseMessageJobsPage,
+	SMS_JOBS_PATH,
+} from "./message-job-list";
 import { parseSavedRecipient, RECIPIENTS_PATH } from "./recipient";
 
 /** Caches the saved contacts independently of other scheduling data. */
@@ -48,7 +52,7 @@ export function messageJobsQueryOptions(
 		queryFn: async ({ signal }) => {
 			const response = await authenticatedRequest<unknown>({
 				method: "GET",
-				url: "/api/sms/jobs",
+				url: SMS_JOBS_PATH,
 				params,
 				signal,
 			});
