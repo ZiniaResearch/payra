@@ -30,14 +30,14 @@ export interface PaginationProps {
 	onChange: (page: number) => void;
 	/** Page numbers shown on each side of the current page. Default 1. */
 	siblingCount?: number;
+	/** Render the controls even when there is only one page. */
+	showOnSinglePage?: boolean;
 	className?: string;
 	/** Visible and accessible navigation labels for the application's locale. */
 	previousLabel?: string;
 	nextLabel?: string;
 	"aria-label"?: string;
 }
-
-const DOTS = "dots";
 
 function range(start: number, end: number): number[] {
 	return Array.from({ length: end - start + 1 }, (_, i) => start + i);
@@ -47,7 +47,7 @@ function paginationRange(
 	current: number,
 	total: number,
 	sibling: number,
-): (number | typeof DOTS)[] {
+): (number | "leading-dots" | "trailing-dots")[] {
 	// first + last + current + 2*sibling + 2 dots
 	const totalPageNumbers = sibling * 2 + 5;
 	if (totalPageNumbers >= total) return range(1, total);
@@ -58,12 +58,18 @@ function paginationRange(
 	const showRightDots = rightSibling < total - 2;
 
 	if (!showLeftDots && showRightDots) {
-		return [...range(1, 3 + 2 * sibling), DOTS, total];
+		return [...range(1, 3 + 2 * sibling), "trailing-dots", total];
 	}
 	if (showLeftDots && !showRightDots) {
-		return [1, DOTS, ...range(total - (2 + 2 * sibling), total)];
+		return [1, "leading-dots", ...range(total - (2 + 2 * sibling), total)];
 	}
-	return [1, DOTS, ...range(leftSibling, rightSibling), DOTS, total];
+	return [
+		1,
+		"leading-dots",
+		...range(leftSibling, rightSibling),
+		"trailing-dots",
+		total,
+	];
 }
 
 // No transition on the cells: animating background/shadow/color makes the
@@ -98,6 +104,7 @@ export function Pagination({
 	totalPages,
 	onChange,
 	siblingCount = 1,
+	showOnSinglePage = false,
 	className,
 	previousLabel = "Previous",
 	nextLabel = "Next",
@@ -105,7 +112,7 @@ export function Pagination({
 }: PaginationProps) {
 	const localize = useTemplateCopy();
 	const [navRef, isCompact] = useIsCompact();
-	if (totalPages <= 1) return null;
+	if (totalPages < 1 || (totalPages === 1 && !showOnSinglePage)) return null;
 	const pages = paginationRange(page, totalPages, isCompact ? 0 : siblingCount);
 
 	return localize(
@@ -130,10 +137,10 @@ export function Pagination({
 			</Button>
 
 			<ul className="flex min-w-0 items-center gap-0.5">
-				{pages.map((item, i) =>
-					item === DOTS ? (
+				{pages.map((item) =>
+					typeof item === "string" ? (
 						<li
-							key={`dots-${i}`}
+							key={item}
 							aria-hidden
 							className={cx(cell, "text-text-tertiary")}
 						>

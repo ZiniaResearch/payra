@@ -1,18 +1,42 @@
 # SMS scheduling SaaS system design
 
-Payra's desired product lets customers sign in with Google, buy a bundle through bKash or Nagad, and schedule a text. The customer chooses the recipient, writes the message, and picks a local date, time, and time zone. The planned React pages show upcoming texts, available/reserved credits, payment history, and delivery status from the Axum API.
+Payra lets customers sign in with Google, save contacts, and schedule SMS in
+Bangladesh. A dedicated Android phone sends scheduled jobs through its SIM.
+Customers can browse their message history; buying credits through bKash or
+Nagad is planned.
 
 See the [architecture](architecture.md) for the Axum modules, SQL transactions, deployment, and build milestones.
 
 ## Current implementation boundary
 
-Google sign-in, browser-key-bound sessions, signed refresh/logout, and the profile modal are implemented. The profile supports name and preset-cover edits, Garage-backed avatar uploads when configured, and account deletion authorized by a browser-key proof. Uploaded avatars are removed on a best-effort basis after replacement or account deletion. The browser has a full BoardUI sidebar with theme/account controls. Recipients, scheduling, credits, payments, other product pages, a product worker, and production deployment remain planned. See [current state and merge checks](architecture.md#verification-and-merge-checklist) for outstanding live verification.
+Google sign-in, browser-key-bound sessions, and profile management are in use.
+The scheduling form saves account-scoped jobs. The Rust scheduler and Android
+gateway implement claiming, sending, result reporting, and eligible retries.
+An end-to-end send was verified on a real phone, including receipt of the SMS
+and acknowledgment of the gateway's report.
+
+**Messages** reads account-scoped jobs, 10 per page, with search, status and
+phone-prefix filters, sortable columns, and a details drawer. Failed, partially
+sent, unknown, and expired jobs can open a new Schedule SMS draft one at a time.
+Users can edit a queued job’s message and send time, or delete eligible jobs
+individually or through the current page’s checkboxes. Credits, payments,
+consent, carrier delivery receipts, and production deployment remain planned.
 
 ## Frontend navigation and loading
 
-The sidebar order is **Schedule SMS** (`/messages/new`), **Messages** (`/messages`), **Analytics** (`/analytics`), and **Buy Credits** (`/billing`). All four routes currently have empty shells; scheduling, message statuses/data, analytics data, and purchases remain planned. `/profile` and `/recipients` are also planned. There is no dashboard URL prefix. The pathless `_protected` layout shares the sidebar, account menu, theme control, and logout. Header integration/mobile navigation are explicitly deferred. Route files arrange components; feature modules own UI, reads in `queries.ts`, writes in `mutations.ts`, and local loading/error states. The existing auth `api.ts` remains for Google login; it is not a required layer for other features. See [frontend ownership](architecture.md#ui-layout).
+The sidebar order is **Schedule SMS** (`/messages/new`), **Messages**
+(`/messages`), **Analytics** (`/analytics`), and **Buy Credits** (`/billing`).
+Analytics and Buy Credits are page shells. Contacts are managed within Schedule
+SMS, and the account menu opens the profile modal. The pathless `_protected`
+layout shares the sidebar, theme control, and logout. There is no dashboard URL
+prefix. Header integration and mobile navigation are deferred. See
+[frontend ownership](architecture.md#ui-layout).
 
-The client-rendered frame and selected page appear immediately, without an authentication loader or local-storage-presence gate. The account area independently loads `GET /api/profile` with a skeleton, email, or unavailable/retry state. The old identity-demo loader/helper/backend endpoint are removed. Future product sections fetch concurrently and become visible individually; one slow section must not hold the entire page behind a combined result.
+The client checks local browser-session metadata before entering the protected
+layout. Once inside, the account area independently loads `GET /api/profile`
+with a skeleton, email, or unavailable/retry state. Schedule SMS fetches the
+full saved-contact list into TanStack Query and searches/paginates 10 contacts
+per page locally. The account can save up to 30 contacts.
 
 Missing/expired access uses the shared lock/recheck/signed-refresh/retry flow. Terminal auth failures use one shared Query/Mutation handler for cache cleanup/login navigation. Network/server failures stay local and retryable, while Query can pause work offline; they do not force logout. Backend JWT verification—not layout grouping or IndexedDB—is the security boundary. The current sidebar exposes no fake users/counts or persisted settings; workspace/settings/support actions are not product functionality yet.
 
@@ -21,14 +45,18 @@ Missing/expired access uses the shared lock/recheck/signed-refresh/retry flow. T
 | Area | Behavior |
 | --- | --- |
 | Accounts | The first Google sign-in creates a personal account. Each account owns its recipients, schedules, orders, and credit balance. |
-| Scheduling | One recipient, one short SMS, and one send time per schedule. Customers can edit or cancel queued messages. |
+| Scheduling | Each submission can select multiple recipients and up to five send times. Each recipient/time pair creates an SMS job. Queued jobs support message and time edits. Jobs outside the Sending status support permanent deletion. |
 | Bundles | Small, Mid, and Large are one-time purchases. Each adds a fixed number of credits to the same balance. Customers can buy another full bundle at any balance. |
 | Payments | Customers pay in BDT through bKash or Nagad on hosted checkout. A verified payment grants credits. |
-| Delivery | Analytics/message pages distinguish provider acceptance from a delivery receipt and show when a message needs attention. |
+| Status | Messages shows each job's current status, with the gateway's send result separate from any future carrier delivery receipt. |
 
 The example pack sizes are **25, 100, and 500 credits**. Quantities and prices are configurable. Confirm SMS costs and gateway fees before setting live prices. Credits from multiple purchases share one balance and remain available until used or refunded.
 
-One credit covers one SMS segment, including any sender identification or opt-out text added to the message. The editor previews the length and the server validates the final encoded body. Bangla, emoji, and some punctuation can change how much text fits in one segment. Validate against the chosen SMS provider's encoding behavior before launch. [SMS encoding and segmentation](https://www.twilio.com/docs/glossary/what-sms-character-limit)
+Under the planned pricing model, one credit covers one SMS segment, including
+any sender identification or opt-out text added to the message. The current
+editor shows a character count; the server validates the encoded part count.
+Bangla, emoji, and some punctuation can change how much text fits in one
+segment. [SMS encoding and segmentation](https://www.twilio.com/docs/glossary/what-sms-character-limit)
 
 A birthday greeting and an appointment reminder use the same scheduler. Yearly repetition is a later milestone. Each occurrence will create its own scheduled message and reserve a credit when it is queued.
 
@@ -50,16 +78,38 @@ flowchart LR
 
 ## Scheduling rules
 
-The remaining product rules in this document are the agreed target, not currently implemented APIs, jobs, or database tables.
+### Implemented
 
-- Default the time zone selector to the customer's saved preference, initially `Asia/Dhaka`. Store the chosen IANA time zone alongside the resolved `send_at` instant. If a local time occurs twice, ask the customer to pick an offset. If it does not occur, ask for another time. [PostgreSQL date and time types](https://www.postgresql.org/docs/current/datatype-datetime.html)
-- Commit each new schedule, edit, or cancellation before waking the worker. The worker reads the earliest queued attempt time through an index and keeps its timer in memory. It reads PostgreSQL again on startup and sends a work notice when a job becomes due.
-- Timer changes and work notices leave job status alone. The Android gateway's claim atomically assigns an attempt. Payra records the outcome before acknowledging it. A failed, partial, or unknown first attempt can queue attempt 2 after 15 minutes if its retry time is within the send window.
-- Store a send-by instant on each job so a restart can pick up queued jobs inside their window and expire older ones. The send window is six hours from the scheduled time.
-- Queue only for an active, opted-in recipient. The account owner shares an invitation link through an existing channel. Record consent for that account and phone number through a flow accepted by the SMS provider. Replacing a phone number deactivates the old recipient entry and creates a new entry that needs consent. Apply provider opt-outs to every affected recipient and recheck consent and suppression before dispatch. [Example SMS provider messaging policy](https://www.twilio.com/en-us/legal/messaging-policy)
-- A queued text can be edited or cancelled until the gateway claims it. An edit revalidates the final body, consent, and time. It retains the existing reservation because each scheduled text costs one credit. Cancellation releases that reservation.
+- Choose saved recipients, write an SMS of up to five encoded parts, and pick
+  one to five distinct send times at least 10 minutes ahead at minute
+  precision. The picker uses `Asia/Dhaka`; the API receives absolute
+  timestamps and stores `timestamptz` values. There is no per-account time zone
+  preference yet.
+- Payra validates that every selected contact belongs to the signed-in account.
+  It saves the entire batch together and copies the recipients' phone numbers to
+  the jobs. Editing or removing a contact leaves previously scheduled jobs intact.
+- Each job can be claimed within six hours of its scheduled time. Editing the
+  time on a queued job resets that window and the next attempt time. An
+  automatic retry moves only `next_attempt_at`. See the
+  [dispatch flow](architecture.md#sms-scheduling-and-dispatch).
+
+### Planned
+
+- Save a customer time zone preference and store the selected IANA zone with
+  each schedule. If a local time occurs twice, ask the customer to pick an
+  offset. If it does not occur, ask for another time.
+- Queue only for an active, opted-in recipient. Record consent for the account
+  and phone number, require new consent after a number change, and check
+  opt-outs again before dispatch.
+- Recheck consent on edits and apply credit adjustments atomically once the
+  consent and credit features are in place.
+- Add a submission key so a retry after an unconfirmed save cannot duplicate
+  jobs. See [safe retries](apis.md#deferred-safe-retries-for-schedule-sms).
 
 ## Credit lifecycle
+
+This section describes planned billing behavior. Scheduling currently saves
+jobs without checking or deducting credits.
 
 The credit ledger is an append-only record of changes. A balance row holds the current available and reserved totals. Update both inside the same PostgreSQL transaction. The balance must stay nonnegative and match the sum of ledger changes.
 
@@ -68,49 +118,70 @@ The credit ledger is an append-only record of changes. A balance row holds the c
 | Verified purchase of a bundle of `n` credits | +n | 0 |
 | Queue one message | −1 | +1 |
 | Provider accepts the message | 0 | −1 |
-| Queued message cancelled, expired, or definitively failed before acceptance | +1 | −1 |
+| Queued message deleted, expired, or definitively failed before acceptance | +1 | −1 |
 | Provider outcome is unknown | 0 | 0 |
 
-For example, after buying 25 credits and scheduling three texts, a customer has 22 available and three reserved. Cancelling one gives them 23 available and two reserved. Once the provider accepts a text, that reservation is consumed even if the carrier later reports it undelivered. Show this rule alongside the balance and send history.
+For example, after buying 25 credits and scheduling three texts, a customer has 22 available and three reserved. Deleting one before it sends gives them 23 available and two reserved. Once the provider accepts a text, that reservation is consumed even if the carrier later reports it undelivered. Show this rule alongside the balance and send history.
 
-Each purchase grants credits once. Each message gets one reservation and one eventual settlement, either consumption or release. Retries retain the original reservation. An unknown outcome stays reserved until the provider or an operator can establish whether the SMS was accepted. Link each verified refund or reversal to its original order and apply the corresponding ledger adjustment once. If the available balance is insufficient, keep the adjustment pending and pause scheduling and sending for that account until an operator resolves it.
+Each purchase grants credits once. Each job gets one reservation for its
+segment cost and one eventual settlement, either consumption or release.
+Retries retain the original reservation. An unknown outcome stays reserved
+until the provider or an operator can establish whether the SMS was accepted.
+Link each verified refund or reversal to its original order and apply the
+corresponding ledger adjustment once. If the available balance is insufficient,
+keep the adjustment pending and pause scheduling and sending for that account
+until an operator resolves it.
 
 ## Payment lifecycle
+
+No payment routes or checkout integrations are implemented yet.
 
 1. Create a pending order with the account, bundle code, credit count, price in BDT minor units, and a unique merchant transaction ID. Snapshot the amount and quantity so catalog edits do not change an existing order.
 2. Create a hosted checkout session and redirect the customer. After checkout, Axum directs the customer back to the React order page. The page reads the order status through the account-scoped API.
 3. The backend validates the gateway notification or checks the order through the gateway API. It matches the transaction ID, gross order amount, currency, and accepted status. A gateway risk flag keeps the order under review.
 4. In one database transaction, finalize the verified order, append the credit grant, and update the balance. Duplicate or concurrent confirmations resolve to the same purchase. Reconcile older pending orders if a notification is delayed or missed.
 
-SSLCOMMERZ is the sandbox candidate. Confirm that both bKash and Nagad are enabled for the live merchant account. Keep the SMS provider open until sender approval, Bangladesh delivery support, opt-out handling, and message-status reporting are verified. [SSLCOMMERZ payment channels](https://sslcommerz.com/pricing/), [SSLCOMMERZ integration and validation](https://developer.sslcommerz.com/doc/v4/)
+SSLCOMMERZ is the sandbox payment candidate. Confirm that both bKash and Nagad
+are enabled for the live merchant account. [SSLCOMMERZ payment channels](https://sslcommerz.com/pricing/),
+[SSLCOMMERZ integration and validation](https://developer.sslcommerz.com/doc/v4/)
 
 ## Message lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Scheduled: reserve one credit
-    Scheduled --> Sending: Android gateway claims
-    Scheduled --> Cancelled: release credit
-    Scheduled --> Expired: release credit
-    Sending --> Scheduled: result qualifies for retry
-    Sending --> Cancelled: consent withdrawn before submission
-    Sending --> Submitted: accepted and credit consumed
-    Sending --> Failed: confirmed rejection and credit released
-    Sending --> Unknown: timeout or interrupted attempt
-    Unknown --> Submitted: acceptance confirmed and credit consumed
-    Unknown --> Failed: non-acceptance confirmed and credit released
+    [*] --> Queued: schedule saved
+    Queued --> Sending: Android claims a due job
+    Sending --> Queued: eligible first attempt, retry in 15 min
+    Sending --> Sent: all parts reported sent
+    Sending --> Failed: failure without another retry
+    Sending --> Partial: partial send without another retry
+    Sending --> Unknown: unknown outcome without another retry
 ```
 
-Keep delivery status separate from submission state. After submission, a provider receipt can mark the SMS delivered or undelivered. The send window applies when the gateway claims a job. Retrying a partial or unknown outcome can repeat an SMS that already went out. [Example SMS delivery lifecycle](https://www.twilio.com/docs/messaging/guides/outbound-message-status-in-status-callbacks)
+`sent` means Android reported send success for every SMS part. Payra does not
+receive carrier delivery receipts. It allows two total attempts: a first
+`failed`, `partial`, or `unknown` result can queue one retry 15 minutes later
+if the retry fits inside the send window. Retrying a partial or unknown
+outcome can repeat SMS parts that already went out.
+
+The schema also allows `cancelled` and `expired`. The Messages API returns
+**Expired** for an overdue queued job at read time. That job stays `queued` in
+PostgreSQL and is no longer eligible for a claim. Messages omits cancelled jobs.
 
 ## Launch checks
 
-These are release acceptance criteria, not completed verification. See [auth/profile manual checks](auth.md#manual-verification); product checks become runnable as their features are built.
+These are release acceptance criteria. See
+[auth/profile manual checks](auth.md#manual-verification) and
+[gateway release checks](android-gateway.md#local-testing-and-release-work).
+Billing and consent checks become runnable as those features
+are built.
 
 - Two customers can sign in using the Google button, and each can access only their own recipients, orders, balances, and messages. A repeat sign-in with the same Google account reuses the existing Payra account.
 - Two tabs with expired access share one refresh. A refresh cookie sent without the registered browser key fails. Proofs cover method, exact URL, timestamp, session ID, and the cookie token's SHA-256 hash. The counter stays in the signed refresh JWT/database. A used refresh token with a valid recent matching proof revokes its session, including an exact duplicate of an accepted request. An old proof paired with a newer token fails without revocation. See [manual checks](auth.md#manual-verification).
 - Logout works after access expiry and blocks subsequent refreshes for that login. Credit reservations check for an active session.
 - Both wallets complete a real test checkout after sandbox testing. Duplicate confirmations grant one bundle. Cancelled payments and mismatched amounts grant zero credits.
-- With one credit left, two concurrent scheduling requests produce one scheduled text. Cancellation restores the credit once.
+- With one credit left, two concurrent scheduling requests produce one scheduled text. Deleting it before it sends restores the credit once.
 - A test SMS reaches an opted-in phone. An opted-out recipient results in zero provider submissions. Accounts and the application have send limits.
-- Restarting the VPS preserves balances, schedules, and history. A queued message can resume within its send window. An interrupted provider attempt appears as unknown for reconciliation.
+- Restarting the deployed services preserves schedules, jobs, and balances.
+  Queued jobs resume within their send window, and Android recovers its
+  outstanding assignment or pending report after restart.

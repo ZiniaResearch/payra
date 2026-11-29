@@ -6,10 +6,10 @@ import { IconButton } from "@/components/base/buttons/icon-button";
 import { Tooltip, TooltipTrigger } from "@/components/base/tooltip/tooltip";
 import {
 	isSameSendTime,
-	SCHEDULE_TIME_ZONE,
 	type ScheduleDateTime,
 	ScheduleDateTimePicker,
 } from "@/modules/messages/ScheduleDateTimePicker";
+import { SCHEDULE_TIME_ZONE } from "@/modules/messages/schedule-time-zone";
 
 const MAX_SEND_TIMES = 5;
 

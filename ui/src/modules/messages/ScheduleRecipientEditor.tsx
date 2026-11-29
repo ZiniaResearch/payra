@@ -1,5 +1,6 @@
 import { type SubmitEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/base/buttons/button";
+import { hintTextClassName } from "@/components/base/input/hint-text";
 import { Input } from "@/components/base/input/input";
 import { SpinnerGlyph } from "@/components/base/spinner/spinner";
 import { normalizeRecipientPhone, type RecipientFields } from "./recipient";
@@ -9,7 +10,7 @@ interface ScheduleRecipientEditorProps {
 	readonly initialName?: string | null;
 	readonly isSaving: boolean;
 	readonly saveError: string | undefined;
-	readonly onSave: (fields: RecipientFields) => void;
+	readonly onSave?: (fields: RecipientFields) => void;
 	readonly onCancel: () => void;
 }
 
@@ -35,7 +36,7 @@ export function ScheduleRecipientEditor({
 
 	function save(event: SubmitEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (isSaving) return;
+		if (isSaving || !onSave) return;
 		const phone = normalizeRecipientPhone(draftPhone);
 		if (!phone) {
 			setPhoneError("Enter a valid Bangladeshi mobile number.");
@@ -104,7 +105,7 @@ export function ScheduleRecipientEditor({
 					size="small"
 					type="submit"
 					className="px-1 sm:px-2"
-					disabled={isSaving}
+					disabled={isSaving || !onSave}
 				>
 					{isSaving ? (
 						<span className="inline-flex items-center gap-1.5">
@@ -117,10 +118,7 @@ export function ScheduleRecipientEditor({
 				</Button>
 			</div>
 			{saveError && (
-				<p
-					role="alert"
-					className="w-full text-body-2-regular text-text-error-primary"
-				>
+				<p role="alert" className={hintTextClassName(true, "w-full")}>
 					{saveError}
 				</p>
 			)}

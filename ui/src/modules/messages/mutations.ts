@@ -5,15 +5,19 @@ import {
 	SessionRecoveredError,
 } from "@/modules/auth/refresh";
 import { authenticatedRequest, readApiErrorCode } from "@/shared/api/request";
-import { savedRecipientsQueryOptions } from "./queries";
+import { SMS_JOBS_PATH } from "./message-job-list";
+import { messageJobsQueryKey, savedRecipientsQueryOptions } from "./queries";
 import {
 	parseSavedRecipient,
 	RECIPIENTS_PATH,
 	type RecipientFields,
 	type RecipientId,
+	SAVED_RECIPIENT_LIMIT_MESSAGE,
 	type SavedRecipient,
 } from "./recipient";
 import { type ScheduleInput, saveSchedule } from "./schedule-api";
+
+const RECIPIENT_LIMIT_ERROR = "sms_recipient_limit_reached";
 
 interface UpdateRecipientInput {
 	readonly id: RecipientId;
@@ -31,6 +35,9 @@ function useUpdateRecipientsCache(sessionId: string) {
 		queryClient.setQueryData(queryKey, (current) =>
 			current ? update(current) : current,
 		);
+		void queryClient.invalidateQueries({
+			queryKey: messageJobsQueryKey(sessionId),
+		});
 	};
 }
 
@@ -63,6 +70,8 @@ async function writeRecipient(
 /** Saves a new recipient and adds the server response to the session's list. */
 export function useSaveRecipient(sessionId: string) {
 	const updateCache = useUpdateRecipientsCache(sessionId);
+	const queryClient = useQueryClient();
+	const { queryKey } = savedRecipientsQueryOptions(sessionId);
 	return useMutation({
 		networkMode: "always",
 		gcTime: 0,
@@ -70,6 +79,14 @@ export function useSaveRecipient(sessionId: string) {
 			writeRecipient("POST", RECIPIENTS_PATH, data),
 		onSuccess: (saved) =>
 			updateCache((current) => upsertSavedRecipient(current, saved)),
+		onError: (error) => {
+			if (
+				isAxiosError<unknown>(error) &&
+				readApiErrorCode(error.response?.data) === RECIPIENT_LIMIT_ERROR
+			) {
+				void queryClient.invalidateQueries({ queryKey, exact: true });
+			}
+		},
 	});
 }
 
@@ -153,6 +170,8 @@ export function recipientErrorMessage(
 				return "Enter a valid contact name.";
 			case "recipient_phone_already_saved":
 				return "This phone number is already saved.";
+			case RECIPIENT_LIMIT_ERROR:
+				return SAVED_RECIPIENT_LIMIT_MESSAGE;
 			case "recipient_not_found":
 				return "This recipient is no longer available.";
 		}
@@ -161,8 +180,143 @@ export function recipientErrorMessage(
 	return `Could not ${action} the recipient. Try again.`;
 }
 
+function useMessageJobMutation<TInput, TData>(
+	sessionId: string,
+	mutationFn: (input: TInput) => Promise<TData>,
+) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		networkMode: "always",
+		retry: false,
+		gcTime: 0,
+		mutationFn,
+		onSettled: () =>
+			queryClient.invalidateQueries({
+				queryKey: messageJobsQueryKey(sessionId),
+			}),
+	});
+}
+
+async function deleteMessageJob(jobId: string) {
+	try {
+		await authenticatedRequest<void>({
+			method: "DELETE",
+			url: `${SMS_JOBS_PATH}/${encodeURIComponent(jobId)}`,
+			headers: { "X-Requested-With": "XmlHttpRequest" },
+		});
+	} catch (error) {
+		// A previous request may have deleted the job before its reply was lost.
+		const response = isAxiosError<unknown>(error) ? error.response : undefined;
+		if (
+			response?.status !== 404 ||
+			readApiErrorCode(response.data) !== "sms_job_not_found"
+		) {
+			throw error;
+		}
+	}
+}
+
+function isMessageJobSendingError(error: unknown) {
+	return (
+		isAxiosError<unknown>(error) &&
+		readApiErrorCode(error.response?.data) === "sms_job_sending"
+	);
+}
+
+/** Deletes one job using the existing history write and cache refresh. */
+export function useDeleteMessageJob(sessionId: string) {
+	return useMessageJobMutation(sessionId, deleteMessageJob);
+}
+
+/** Removes the selected jobs independently, then refreshes history once. */
+export function useDeleteMessageJobs(sessionId: string) {
+	return useMessageJobMutation(sessionId, async (jobIds: readonly string[]) => {
+		const results = await Promise.allSettled(jobIds.map(deleteMessageJob));
+		const failures = results.filter((result) => result.status === "rejected");
+		const sending = failures.filter(({ reason }) =>
+			isMessageJobSendingError(reason),
+		).length;
+		return {
+			deleted: results.length - failures.length,
+			sending,
+			unconfirmed: failures.length - sending,
+		};
+	});
+}
+
+/** Returns the feedback for a failed attempt to delete a job. */
+export function messageJobDeleteError(error: unknown): string {
+	if (
+		error instanceof AuthenticationRequiredError ||
+		error instanceof SessionRecoveredError
+	) {
+		return error.message;
+	}
+	if (isMessageJobSendingError(error)) {
+		return "This message is sending. Try again when it finishes.";
+	}
+	return "Couldn’t confirm deletion. Try again.";
+}
+
+/** Updates only the edited fields of a queued job. */
+export function useEditMessageJob(sessionId: string) {
+	return useMessageJobMutation(
+		sessionId,
+		({
+			jobId,
+			message,
+			sendAt,
+		}: {
+			jobId: string;
+			message?: string;
+			sendAt?: string;
+		}) =>
+			authenticatedRequest<void>({
+				method: "PATCH",
+				url: `${SMS_JOBS_PATH}/${encodeURIComponent(jobId)}`,
+				headers: { "X-Requested-With": "XmlHttpRequest" },
+				data: { message, send_at: sendAt },
+			}),
+	);
+}
+
+/** Explains an edit failure and whether this job can still be edited. */
+export function messageJobEditFeedback(error: unknown) {
+	if (
+		error instanceof AuthenticationRequiredError ||
+		error instanceof SessionRecoveredError
+	) {
+		return { message: error.message };
+	}
+
+	const code = isAxiosError<unknown>(error)
+		? readApiErrorCode(error.response?.data)
+		: undefined;
+	switch (code) {
+		case "sms_job_not_queued":
+			return {
+				message: "This message is no longer queued.",
+				unavailable: true,
+			};
+		case "sms_job_not_found":
+			return {
+				message: "This message is no longer available.",
+				unavailable: true,
+			};
+		case "send_time_too_soon":
+			return { message: "Choose a send time at least 10 minutes ahead." };
+		case "message_too_long":
+			return { message: "Shorten your message to 5 SMS parts or fewer." };
+		case "invalid_message":
+			return { message: "Enter a valid SMS message." };
+		default:
+			return { message: "Couldn’t confirm the changes. Try again." };
+	}
+}
+
 /** Saves a schedule once and exposes the request state to the composer. */
-export function useScheduleSms() {
+export function useScheduleSms(sessionId: string) {
+	const queryClient = useQueryClient();
 	return useMutation({
 		networkMode: "always",
 		retry: false,
@@ -170,6 +324,11 @@ export function useScheduleSms() {
 		mutationFn: async (input: ScheduleInput) => {
 			const result = await saveSchedule(input);
 			if (result._tag === "error") throw result.error;
+		},
+		onSuccess: () => {
+			void queryClient.invalidateQueries({
+				queryKey: messageJobsQueryKey(sessionId),
+			});
 		},
 	});
 }

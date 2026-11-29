@@ -1,11 +1,16 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::{FromRow, PgConnection, PgPool, Row, postgres::PgRow};
+use sqlx::{
+    FromRow, PgConnection, PgPool, Postgres, QueryBuilder, Row, postgres::PgRow, types::Json,
+};
 use uuid::Uuid;
 
+use super::jobs::{JOBS_PER_PAGE, JobList, JobSort, JobStatus, ListedJob};
 use crate::modules::auth::AccessIdentity;
 
 const SMS_GATEWAY_LOCK: i64 = i64::from_be_bytes(*b"smsclaim");
+const MAX_SAVED_RECIPIENTS: i64 = 30;
+const SEND_WINDOW_HOURS: i32 = 6;
 
 #[derive(Serialize)]
 pub(super) struct SavedRecipient {
@@ -45,16 +50,25 @@ impl FromRow<'_, PgRow> for ClaimedJob {
     }
 }
 
+pub(super) enum AccountLock {
+    KeyShare,
+    NoKeyUpdate,
+}
+
 pub(super) async fn lock_active_session(
     connection: &mut PgConnection,
     identity: AccessIdentity,
+    account_lock: AccountLock,
 ) -> Result<bool, sqlx::Error> {
     // Match account deletion's lock order before taking the session lock.
-    let account =
-        sqlx::query_scalar::<_, Uuid>("SELECT id FROM accounts WHERE id = $1 FOR KEY SHARE")
-            .bind(identity.account_id())
-            .fetch_optional(&mut *connection)
-            .await?;
+    let lock_account = match account_lock {
+        AccountLock::KeyShare => "SELECT id FROM accounts WHERE id = $1 FOR KEY SHARE",
+        AccountLock::NoKeyUpdate => "SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE",
+    };
+    let account = sqlx::query_scalar::<_, Uuid>(lock_account)
+        .bind(identity.account_id())
+        .fetch_optional(&mut *connection)
+        .await?;
 
     if account.is_none() {
         return Ok(false);
@@ -91,7 +105,7 @@ pub(super) async fn insert_jobs(
              account_id, recipient_phone, message_text, send_at, next_attempt_at, send_by
          )
          SELECT $1, recipient.phone, $3, schedule.send_at, schedule.send_at,
-                schedule.send_at + interval '6 hours'
+                schedule.send_at + make_interval(hours => $5)
          FROM selected_recipients AS recipient
          CROSS JOIN unnest($4::timestamptz[]) AS schedule(send_at)
          WHERE (SELECT count(*) FROM selected_recipients) = cardinality($2::uuid[])
@@ -101,8 +115,185 @@ pub(super) async fn insert_jobs(
     .bind(recipient_ids)
     .bind(message)
     .bind(send_times)
+    .bind(SEND_WINDOW_HOURS)
     .fetch_all(connection)
     .await
+}
+
+/// Reads a page and its exact count with one statement and one snapshot.
+pub(super) async fn list_jobs(
+    pool: &PgPool,
+    account_id: Uuid,
+    options: &JobList,
+) -> Result<(i64, Vec<ListedJob>), sqlx::Error> {
+    // Allow the page to use the history index and fetch a few rows independently
+    // of the exact count. Both reads still use the same filters and snapshot.
+    let mut query = QueryBuilder::<Postgres>::new(
+        "WITH matching AS NOT MATERIALIZED (
+             SELECT job.id, job.created_at, job.send_at, job.recipient_phone,
+                    job.message_text, contact.name AS recipient_name,
+                    CASE WHEN job.status = 'queued' AND job.send_by <= statement_timestamp()
+                         THEN 'expired' ELSE job.status END AS status
+             FROM sms_jobs AS job
+             LEFT JOIN sms_recipients AS contact
+                ON contact.account_id = job.account_id AND contact.phone = job.recipient_phone
+             WHERE job.account_id = ",
+    );
+    query
+        .push_bind(account_id)
+        .push(" AND job.status <> 'cancelled'");
+    if let Some(status) = options.status {
+        query.push(match status {
+            JobStatus::Queued => {
+                " AND job.status = 'queued' AND job.send_by > statement_timestamp()"
+            }
+            JobStatus::Sending => " AND job.status = 'sending'",
+            JobStatus::Sent => " AND job.status = 'sent'",
+            JobStatus::Failed => " AND job.status = 'failed'",
+            JobStatus::Partial => " AND job.status = 'partial'",
+            JobStatus::Unknown => " AND job.status = 'unknown'",
+            JobStatus::Expired => {
+                " AND (job.status = 'expired'
+                    OR (job.status = 'queued' AND job.send_by <= statement_timestamp()))"
+            }
+        });
+    }
+    if let Some(prefix) = &options.prefix {
+        query
+            .push(" AND job.recipient_phone LIKE ")
+            .push_bind(format!("+88{prefix}%"));
+    }
+    if let Some(search) = &options.search {
+        query
+            .push(" AND (job.message_text ILIKE ")
+            .push_bind(search.pattern.as_str())
+            .push(" ESCAPE '!' OR contact.name ILIKE ")
+            .push_bind(search.pattern.as_str())
+            .push(" ESCAPE '!'");
+        if let Some(phone) = search.phone.as_deref() {
+            query
+                .push(" OR strpos(job.recipient_phone, ")
+                .push_bind(phone)
+                .push(") > 0");
+        }
+        query.push(")");
+    }
+
+    let order = match options.sort {
+        JobSort::Newest => "created_at DESC, id DESC",
+        JobSort::RecipientAsc => {
+            "recipient_name IS NULL, lower(recipient_name) ASC, recipient_phone ASC, id ASC"
+        }
+        JobSort::RecipientDesc => {
+            "recipient_name IS NULL, lower(recipient_name) DESC, recipient_phone DESC, id ASC"
+        }
+        JobSort::ScheduledAtAsc => "send_at ASC, id ASC",
+        JobSort::ScheduledAtDesc => "send_at DESC, id DESC",
+    };
+    query
+        .push("), page AS (SELECT * FROM matching ORDER BY ")
+        .push(order)
+        .push(" LIMIT ")
+        .push_bind(JOBS_PER_PAGE)
+        .push(" OFFSET ")
+        .push_bind(options.offset)
+        .push(
+            ") SELECT (SELECT count(*) FROM matching),
+                      COALESCE((SELECT json_agg(json_build_object(
+                          'id', id,
+                          'recipient', json_build_object('phone', recipient_phone, 'name', recipient_name),
+                          'message', message_text,
+                          'send_at', send_at,
+                          'status', status
+                      ) ORDER BY ",
+        )
+        .push(order)
+        .push(") FROM page), '[]'::json)");
+
+    let (total, Json(jobs)) = query
+        .build_query_as::<(i64, Json<Vec<ListedJob>>)>()
+        .fetch_one(pool)
+        .await?;
+    Ok((total, jobs))
+}
+
+pub(super) async fn lock_job_for_edit(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+    job_id: Uuid,
+) -> Result<Option<(bool, DateTime<Utc>, DateTime<Utc>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT status = 'queued', send_at, send_by
+         FROM sms_jobs WHERE account_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(account_id)
+    .bind(job_id)
+    .fetch_optional(connection)
+    .await
+}
+
+/// Applies changes to the owned job locked by the caller.
+pub(super) async fn update_job(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+    job_id: Uuid,
+    message: Option<&str>,
+    send_at: Option<DateTime<Utc>>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sms_jobs
+         SET message_text = COALESCE($3, message_text),
+             send_at = COALESCE($4, send_at),
+             next_attempt_at = COALESCE($4, next_attempt_at),
+             send_by = COALESCE($4::timestamptz + make_interval(hours => $5), send_by)
+         WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(job_id)
+    .bind(message)
+    .bind(send_at)
+    .bind(SEND_WINDOW_HOURS)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+pub(super) enum DeleteJob {
+    Deleted,
+    DeletedQueued,
+    Sending,
+    NotFound,
+}
+
+pub(super) async fn delete_job(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+    job_id: Uuid,
+) -> Result<DeleteJob, sqlx::Error> {
+    // Read the same locked status for deletion and conflict reporting.
+    let (found, was_queued): (bool, Option<bool>) = sqlx::query_as(
+        "WITH target AS (
+             SELECT id, status FROM sms_jobs
+             WHERE account_id = $1 AND id = $2
+             FOR UPDATE
+         ), deleted AS (
+             DELETE FROM sms_jobs AS job USING target
+             WHERE job.id = target.id AND target.status <> 'sending'
+             RETURNING target.status = 'queued' AS was_queued
+         )
+         SELECT EXISTS (SELECT 1 FROM target), (SELECT was_queued FROM deleted)",
+    )
+    .bind(account_id)
+    .bind(job_id)
+    .fetch_one(connection)
+    .await?;
+
+    Ok(match was_queued {
+        Some(true) => DeleteJob::DeletedQueued,
+        Some(false) => DeleteJob::Deleted,
+        None if found => DeleteJob::Sending,
+        None => DeleteJob::NotFound,
+    })
 }
 
 pub(super) async fn lock_gateway(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
@@ -135,7 +326,7 @@ pub(super) async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx:
                  LIMIT 1
                  FOR UPDATE
              )
-             RETURNING id
+             RETURNING id, recipient_phone, message_text
          ), recorded_attempt AS (
              INSERT INTO sms_attempts AS attempt (job_id, attempt_number, claimed_at)
              SELECT id, 1, statement_timestamp() FROM claimed_job
@@ -147,12 +338,12 @@ pub(super) async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx:
          )
          SELECT job.id::text, attempt.attempt_number AS attempt,
                 job.recipient_phone, job.message_text
-         FROM (
-             SELECT job_id, attempt_number FROM open_attempt
-             UNION ALL
-             SELECT job_id, attempt_number FROM recorded_attempt
-         ) AS attempt
-         JOIN sms_jobs AS job ON job.id = attempt.job_id",
+         FROM open_attempt AS attempt
+         JOIN sms_jobs AS job ON job.id = attempt.job_id
+         UNION ALL
+         SELECT job.id::text, attempt.attempt_number, job.recipient_phone, job.message_text
+         FROM recorded_attempt AS attempt
+         JOIN claimed_job AS job ON job.id = attempt.job_id",
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -189,13 +380,15 @@ pub(super) async fn insert_recipient(
 ) -> Result<Option<SavedRecipient>, sqlx::Error> {
     sqlx::query_as(
         "INSERT INTO sms_recipients (account_id, phone, name)
-         VALUES ($1, $2, $3)
+         SELECT $1, $2, $3
+         WHERE (SELECT count(*) FROM sms_recipients WHERE account_id = $1) < $4
          ON CONFLICT (account_id, phone) DO NOTHING
          RETURNING id::text, phone, name",
     )
     .bind(account_id)
     .bind(phone)
     .bind(name)
+    .bind(MAX_SAVED_RECIPIENTS)
     .fetch_optional(connection)
     .await
 }
@@ -204,14 +397,14 @@ pub(super) async fn find_recipient(
     connection: &mut PgConnection,
     account_id: Uuid,
     phone: &str,
-) -> Result<SavedRecipient, sqlx::Error> {
+) -> Result<Option<SavedRecipient>, sqlx::Error> {
     sqlx::query_as(
         "SELECT id::text, phone, name FROM sms_recipients
          WHERE account_id = $1 AND phone = $2",
     )
     .bind(account_id)
     .bind(phone)
-    .fetch_one(connection)
+    .fetch_optional(connection)
     .await
 }
 

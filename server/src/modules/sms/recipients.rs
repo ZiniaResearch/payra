@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{
     phone::normalize_phone,
-    repository::{self, SavedRecipient},
+    repository::{self, AccountLock, SavedRecipient},
 };
 use crate::modules::auth::AccessIdentity;
 
@@ -46,6 +46,7 @@ pub(super) enum RecipientRejection {
     EmptyUpdate,
     NotFound,
     PhoneAlreadySaved,
+    LimitReached,
     InactiveSession,
     Unavailable,
 }
@@ -78,6 +79,7 @@ impl IntoResponse for RecipientRejection {
             Self::EmptyUpdate => (StatusCode::UNPROCESSABLE_ENTITY, "empty_recipient_update"),
             Self::NotFound => (StatusCode::NOT_FOUND, "recipient_not_found"),
             Self::PhoneAlreadySaved => (StatusCode::CONFLICT, "recipient_phone_already_saved"),
+            Self::LimitReached => (StatusCode::CONFLICT, "sms_recipient_limit_reached"),
             Self::InactiveSession => (StatusCode::UNAUTHORIZED, "sms_session_inactive"),
             Self::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -112,7 +114,9 @@ pub(super) async fn save(
             Some(recipient) => (StatusCode::CREATED, recipient),
             None => (
                 StatusCode::OK,
-                repository::find_recipient(&mut tx, account_id, &phone).await?,
+                repository::find_recipient(&mut tx, account_id, &phone)
+                    .await?
+                    .ok_or(RecipientRejection::LimitReached)?,
             ),
         };
     tx.commit().await?;
@@ -177,7 +181,8 @@ async fn begin_recipient_write(
     identity: AccessIdentity,
 ) -> Result<Transaction<'_, Postgres>, RecipientRejection> {
     let mut tx = pool.begin().await?;
-    if !repository::lock_active_session(&mut tx, identity).await? {
+    // Serialize contact writes for this account before checking the limit or resolving a duplicate.
+    if !repository::lock_active_session(&mut tx, identity, AccountLock::NoKeyUpdate).await? {
         return Err(RecipientRejection::InactiveSession);
     }
     Ok(tx)

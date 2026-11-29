@@ -4,6 +4,7 @@ import {
 	SessionRecoveredError,
 } from "@/modules/auth/refresh";
 import { authenticatedRequest, readApiErrorCode } from "@/shared/api/request";
+import { SMS_JOBS_PATH } from "./message-job-list";
 import type { RecipientId } from "./recipient";
 
 /** The message, saved contacts, and UTC send times of a complete draft. */
@@ -91,7 +92,7 @@ export async function saveSchedule(
 	try {
 		const response = await authenticatedRequest<unknown>({
 			method: "POST",
-			url: "/api/sms/jobs",
+			url: SMS_JOBS_PATH,
 			headers: { "X-Requested-With": "XmlHttpRequest" },
 			data: {
 				message: input.message,

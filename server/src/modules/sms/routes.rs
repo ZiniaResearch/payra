@@ -5,19 +5,17 @@ use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{encoding, recipients, repository};
+use super::{jobs, recipients, repository, scheduling};
 use crate::{modules::auth::AccessIdentity, state::AppState};
 
-const MAX_SMS_PARTS: usize = 5;
 const MAX_SEND_TIMES: usize = 5;
-const MIN_LEAD_MINUTES: i64 = 10;
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 
 #[derive(Deserialize)]
@@ -70,7 +68,15 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/api/sms/jobs",
-            post(schedule).layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES)),
+            get(jobs::list)
+                .post(schedule)
+                .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES)),
+        )
+        .route(
+            "/api/sms/jobs/{job_id}",
+            patch(jobs::update)
+                .delete(jobs::delete)
+                .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES)),
         )
         .route(
             "/api/sms/recipients",
@@ -91,26 +97,23 @@ async fn schedule(
     Extension(identity): Extension<AccessIdentity>,
     Json(request): Json<ScheduleRequest>,
 ) -> Result<(StatusCode, Json<ScheduleResponse>), ScheduleRejection> {
-    if request.message.trim().is_empty() || request.message.contains('\0') {
-        return Err(ScheduleRejection::Invalid("invalid_message"));
-    }
-    if encoding::part_count(&request.message) > MAX_SMS_PARTS {
-        return Err(ScheduleRejection::Invalid("message_too_long"));
-    }
+    scheduling::validate_message(&request.message).map_err(ScheduleRejection::Invalid)?;
     let recipient_ids = parse_recipient_ids(&request.recipient_ids)?;
     validate_send_times(&request.send_times)?;
 
     let mut tx = pool.begin().await?;
-    if !repository::lock_active_session(&mut tx, identity).await? {
+    if !repository::lock_active_session(&mut tx, identity, repository::AccountLock::KeyShare)
+        .await?
+    {
         return Err(ScheduleRejection::InactiveSession);
     }
 
     // Check after any lock wait so the minute-based cutoff is still current.
-    let earliest_minute = Utc::now().timestamp().div_euclid(60) + MIN_LEAD_MINUTES;
+    let now = Utc::now();
     if request
         .send_times
         .iter()
-        .any(|time| time.timestamp().div_euclid(60) < earliest_minute)
+        .any(|&time| !scheduling::has_send_lead_time(time, now))
     {
         return Err(ScheduleRejection::Invalid("send_time_too_soon"));
     }

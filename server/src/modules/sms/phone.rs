@@ -1,9 +1,13 @@
-pub(super) fn normalize_phone(phone: &str) -> Option<String> {
-    let compact: String = phone
+/// Strips the display separators accepted in Bangladeshi phone numbers.
+pub(super) fn compact_phone(phone: &str) -> String {
+    phone
         .chars()
         .filter(|ch| !ch.is_whitespace() && !matches!(ch, '(' | ')' | '.' | '-'))
-        .collect();
+        .collect()
+}
 
+pub(super) fn normalize_phone(phone: &str) -> Option<String> {
+    let compact = compact_phone(phone);
     let national = compact
         .strip_prefix("+880")
         .or_else(|| compact.strip_prefix('0'))?;

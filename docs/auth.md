@@ -140,28 +140,30 @@ can still confirm deletion.
    `payra-delete-profile-proof+jwt` type, `DELETE` method, exact API URL, session
    ID, timestamp, and base64url SHA-256 hash of the nonce. Refresh/logout proofs
    are not accepted. Neither request creates a login.
-3. The transaction deletes the account. PostgreSQL cascades to every session
-   and its challenge. After commit Payra tries to delete the current owned
-   avatar in the background, with one retry. The API clears both cookies and
-   returns the ended session ID. The UI reuses the existing local key/cache
-   cleanup and session-ended notification.
+3. The transaction deletes the account. PostgreSQL cascades to its sessions,
+   challenges, saved recipients, SMS jobs, and send attempts. After commit
+   Payra tries to delete the current owned avatar in the background, with one
+   retry. The API clears both cookies and returns the ended session ID. The UI
+   reuses the existing local key/cache cleanup and session-ended notification.
 
-Deletion removes the Payra profile and sessions from the live DB immediately.
+Deletion removes the Payra profile, sessions, and SMS records from the live DB
+immediately. It cannot recall an SMS already claimed by the gateway.
 An uploaded photo may remain reachable by its URL if removal fails or the API
 restarts before it finishes. There is no persistent retry after restart.
-Backups and copies made by others are not erased by the request. No defined
-production backup retention window, billing records, or message records exist
-yet. Before production, set and disclose backup expiry and ensure a restore
-does not republish deleted data. This does not delete the Google Account;
+Backups and copies made by others are not erased by the request. There is no
+defined production backup retention window yet. Before production, set and
+disclose backup expiry and ensure a restore does not republish deleted data.
+This does not delete the Google Account;
 signing in again creates a new Payra account.
 
 ## Protected requests and shared errors
 
 Access middleware locally verifies JWT signature, algorithm, issuer, audience,
 type, expiry, and account/session UUIDs without reading sessions. The verified
-session ID is checked explicitly for account deletion. Profile reads,
-name/cover edits, and avatar uploads do not read the session table. All profile
-writes use the shared exact-Origin and `X-Requested-With` requirement.
+session ID is checked explicitly for account deletion and browser SMS writes.
+Profile reads, name/cover edits, and avatar uploads do not read the session
+table. Browser profile and SMS writes use the shared exact-Origin and
+`X-Requested-With` requirement.
 
 `authenticatedRequest()` has three steps:
 
@@ -321,7 +323,7 @@ keep DevTools Network logs, but never publish copied credentials/proofs.
   claims, preset asset URLs, failed-avatar initials, cover-background fallback,
   and consistent sidebar/modal data.
 - Remove access and refresh cookies, then reload: shared cleanup/login navigation,
-  without a loop or old cached identity. The empty shell may appear briefly.
+  without a loop or old cached identity.
 - With a disposable account and valid access cookie, delete its account row:
   `401 account_missing` should invoke terminal handling without refresh.
 - Stop PostgreSQL/API or go offline: expect bounded retry or paused work, not
