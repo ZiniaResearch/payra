@@ -20,6 +20,7 @@
 | DELETE | `/api/sms/recipients/{recipient_id}` | Remove a saved recipient from the signed-in account’s list. |
 | GET | `/api/sms/jobs` | List the signed-in account’s jobs, 10 per page. |
 | POST | `/api/sms/jobs` | Save one job per recipient and send time in a single transaction. |
+| DELETE | `/api/sms/jobs/{job_id}` | Permanently remove an owned job and its attempt while it is not sending. |
 | WebSocket | `/api/sms/gateway/ws` | Authenticate the Android gateway and deliver `work_available` notices. |
 | POST | `/api/sms/gateway/jobs/claim` | Return the gateway’s outstanding assignment or claim one due SMS job. |
 | POST | `/api/sms/gateway/jobs/{job_id}/result` | Save the send outcome and acknowledge the reported attempt. |
@@ -60,6 +61,11 @@ Payra copies each contact's current number into the jobs and saves one job per
 recipient and send time. If any selected contact is unavailable, no jobs are
 saved. A successful save returns `201 Created` with `{ job_ids }`.
 
+`DELETE /api/sms/jobs/{job_id}` returns `204 No Content` after deleting the job
+and its attempt. It returns `409 sms_job_sending` while the gateway is sending
+and `404 sms_job_not_found` if the job is missing or belongs to another account.
+Deleting a queued job wakes the scheduler on commit.
+
 `GET /api/sms/recipients` returns all of the account's saved `{ id, phone, name }`
 entries ordered by phone. The Schedule SMS picker handles search and pagination
 locally.
@@ -82,7 +88,7 @@ returns `401` for a missing or incorrect key. The gateway routes return
 
 `POST /api/sms/gateway/jobs/claim` uses the same gateway key. It returns `200 OK` with `{ id, attempt, to, text }` or `204 No Content` when no job qualifies. An outstanding assignment is returned with the same attempt number so the phone can recover a lost claim reply. A new claim picks the earliest due `next_attempt_at` within `send_by`, marks the job `sending`, and records its attempt before returning it.
 
-`POST /api/sms/gateway/jobs/{job_id}/result` accepts `{ attempt, status }`. Status is `sent`, `failed`, `partial`, or `unknown`. Payra commits the result before returning `200 OK` with `{ id, attempt }`. A matching replay receives the same acknowledgment. A stale attempt or a conflicting result gets `409`, and an assignment that does not exist gets `404`.
+`POST /api/sms/gateway/jobs/{job_id}/result` accepts `{ attempt, status }`. Status is `sent`, `failed`, `partial`, or `unknown`. Payra commits the result before returning `200 OK` with `{ id, attempt }`. A matching replay receives the same acknowledgment. If the job is gone, Payra returns the acknowledgment so the phone can clear its pending report. An existing job with no attempt gets `404`. A stale attempt or conflicting result gets `409`.
 
 Payra allows two total attempts. It requeues a failed, partial, or unknown first attempt for 15 minutes later if that time is before `send_by`. Requeueing and saving the outcome share a transaction that wakes the scheduler on commit. The next claim increments the attempt on the same row and clears the previous result.
 
@@ -99,7 +105,7 @@ These are the routes used for the earlier Bun mock tests.
 
 ## Planned Payra SMS routes
 
-Persisted job editing and deletion are pending. Reschedule uses the existing
+Persisted job editing is pending. Reschedule uses the existing
 `POST /api/sms/jobs` to create a new schedule.
 
 ### Deferred: Safe retries for Schedule SMS

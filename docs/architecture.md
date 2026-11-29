@@ -42,7 +42,7 @@ Deferred:
 | Workspace/settings/support | Sidebar UI is installed; product actions are not connected or persisted. |
 | Profile | No standalone `/profile` page, avatar cropping tools, or custom cover uploads. |
 | Sign-in routing | Redirecting signed-in browsers away from `/login` and requiring sign-out before a new login are planned, not enforced yet. |
-| Message history | Persisted job editing and deletion are pending. |
+| Message history | Persisted job editing is pending. |
 | Product pages | `/` is a public placeholder; `/analytics` and `/billing` are page shells. Pricing, consent, credits, and payments remain planned. |
 | Scheduling safeguards | Idempotent schedule submissions, automatic expiry transitions, and carrier delivery receipts are deferred. |
 | Deployment/hardening | No application Dockerfiles/Caddy stack, migration subcommand, auth rate limits, or automated auth regression coverage. |
@@ -242,7 +242,7 @@ ui/src/
 │   │   └── AnalyticsPage.tsx        Initially empty
 │   ├── messages/
 │   │   ├── MessagesPage.tsx         BoardUI table, filters, and independent loading
-│   │   ├── MessageDrawer.tsx        Read/copy and queued-job edit UI
+│   │   ├── MessageDrawer.tsx        Read and copy the full SMS
 │   │   ├── ScheduleMessagePage.tsx  Scheduling form and submission feedback
 │   │   ├── queries.ts              Session-scoped saved contacts and job pages
 │   │   └── mutations.ts             Contact writes and schedule submission
@@ -383,8 +383,8 @@ statuses and how a send result differs from a delivery receipt.
 
 ### Planned product work
 
-1. **Message edits and deletion.** Persist queued-job edits and delete actions
-   through account-scoped endpoints.
+1. **Message editing.** Persist queued-job edits through an account-scoped
+   endpoint.
 2. **Credits.** Check and record credits in the same transaction that saves
    jobs; a gateway retry reuses the original job and must not charge again.
    Settlement and cancellation rules are described in

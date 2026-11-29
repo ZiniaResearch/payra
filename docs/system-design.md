@@ -18,7 +18,7 @@ and acknowledgment of the gateway's report.
 **Messages** reads account-scoped jobs, 10 per page, with search, status and
 phone-prefix filters, sortable columns, and a details drawer. Failed, partially
 sent, unknown, and expired jobs can open a new Schedule SMS draft one at a time.
-Persisted job edits and deletion, credits, payments, consent, carrier delivery
+Persisted job edits, credits, payments, consent, carrier delivery
 receipts, and production deployment remain planned.
 
 ## Frontend navigation and loading
