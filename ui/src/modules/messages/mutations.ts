@@ -5,6 +5,7 @@ import {
 	SessionRecoveredError,
 } from "@/modules/auth/refresh";
 import { authenticatedRequest, readApiErrorCode } from "@/shared/api/request";
+import { SMS_JOBS_PATH } from "./message-job-list";
 import { messageJobsQueryKey, savedRecipientsQueryOptions } from "./queries";
 import {
 	parseSavedRecipient,
@@ -179,38 +180,52 @@ export function recipientErrorMessage(
 	return `Could not ${action} the recipient. Try again.`;
 }
 
-/** Deletes a job and refreshes the current session's filtered history. */
-export function useDeleteMessageJob(sessionId: string) {
+function useMessageJobMutation<TInput, TData>(
+	sessionId: string,
+	mutationFn: (input: TInput) => Promise<TData>,
+) {
 	const queryClient = useQueryClient();
 	return useMutation({
 		networkMode: "always",
 		retry: false,
 		gcTime: 0,
-		mutationFn: async (jobId: string) => {
-			try {
-				await authenticatedRequest<void>({
-					method: "DELETE",
-					url: `/api/sms/jobs/${encodeURIComponent(jobId)}`,
-					headers: { "X-Requested-With": "XmlHttpRequest" },
-				});
-			} catch (error) {
-				// A previous request may have deleted the job before its reply was lost.
-				const response = isAxiosError<unknown>(error)
-					? error.response
-					: undefined;
-				if (
-					response?.status !== 404 ||
-					readApiErrorCode(response.data) !== "sms_job_not_found"
-				) {
-					throw error;
-				}
-			}
-		},
+		mutationFn,
 		onSettled: () =>
 			queryClient.invalidateQueries({
 				queryKey: messageJobsQueryKey(sessionId),
 			}),
 	});
+}
+
+async function deleteMessageJob(jobId: string) {
+	try {
+		await authenticatedRequest<void>({
+			method: "DELETE",
+			url: `${SMS_JOBS_PATH}/${encodeURIComponent(jobId)}`,
+			headers: { "X-Requested-With": "XmlHttpRequest" },
+		});
+	} catch (error) {
+		// A previous request may have deleted the job before its reply was lost.
+		const response = isAxiosError<unknown>(error) ? error.response : undefined;
+		if (
+			response?.status !== 404 ||
+			readApiErrorCode(response.data) !== "sms_job_not_found"
+		) {
+			throw error;
+		}
+	}
+}
+
+function isMessageJobSendingError(error: unknown) {
+	return (
+		isAxiosError<unknown>(error) &&
+		readApiErrorCode(error.response?.data) === "sms_job_sending"
+	);
+}
+
+/** Deletes one job using the existing history write and cache refresh. */
+export function useDeleteMessageJob(sessionId: string) {
+	return useMessageJobMutation(sessionId, deleteMessageJob);
 }
 
 /** Returns the feedback for a failed attempt to delete a job. */
@@ -221,13 +236,66 @@ export function messageJobDeleteError(error: unknown): string {
 	) {
 		return error.message;
 	}
-	if (
-		isAxiosError<unknown>(error) &&
-		readApiErrorCode(error.response?.data) === "sms_job_sending"
-	) {
+	if (isMessageJobSendingError(error)) {
 		return "This message is sending. Try again when it finishes.";
 	}
 	return "Couldn’t confirm deletion. Try again.";
+}
+
+/** Updates only the edited fields of a queued job. */
+export function useEditMessageJob(sessionId: string) {
+	return useMessageJobMutation(
+		sessionId,
+		({
+			jobId,
+			message,
+			sendAt,
+		}: {
+			jobId: string;
+			message?: string;
+			sendAt?: string;
+		}) =>
+			authenticatedRequest<void>({
+				method: "PATCH",
+				url: `${SMS_JOBS_PATH}/${encodeURIComponent(jobId)}`,
+				headers: { "X-Requested-With": "XmlHttpRequest" },
+				data: { message, send_at: sendAt },
+			}),
+	);
+}
+
+/** Explains an edit failure and whether this job can still be edited. */
+export function messageJobEditFeedback(error: unknown) {
+	if (
+		error instanceof AuthenticationRequiredError ||
+		error instanceof SessionRecoveredError
+	) {
+		return { message: error.message };
+	}
+
+	const code = isAxiosError<unknown>(error)
+		? readApiErrorCode(error.response?.data)
+		: undefined;
+	switch (code) {
+		case "sms_job_not_queued":
+			return {
+				message: "This message is no longer queued.",
+				unavailable: true,
+			};
+		case "sms_job_not_found":
+			return {
+				message: "This message is no longer available.",
+				unavailable: true,
+			};
+		case "send_time_too_soon":
+			return { message: "Choose a send time at least 10 minutes ahead." };
+		case "message_too_long":
+			return { message: "Shorten your message to 5 SMS parts or fewer." };
+		case "invalid_message":
+			return { message: "Enter a valid SMS message." };
+		default:
+			return { message: "Couldn’t confirm the changes. Try again." };
+	}
 }
 
 /** Saves a schedule once and exposes the request state to the composer. */

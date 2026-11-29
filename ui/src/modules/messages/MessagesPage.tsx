@@ -53,6 +53,7 @@ const scheduledClockFormat = new Intl.DateTimeFormat("en-US", {
 
 type DrawerState = {
 	job: MessageJob;
+	mode: "details" | "edit";
 	isOpen: boolean;
 };
 
@@ -244,6 +245,10 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 		});
 	}
 
+	function closeDrawer() {
+		setDrawer((current) => current && { ...current, isOpen: false });
+	}
+
 	function renderJob(job: MessageJob) {
 		const { name, phone } = job.recipient;
 		const accent = getRecipientAccent(phone.slice(-2));
@@ -287,7 +292,7 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 				<TableCell>
 					<MessagePreview
 						message={job.message}
-						onOpen={() => setDrawer({ job, isOpen: true })}
+						onOpen={() => setDrawer({ job, mode: "details", isOpen: true })}
 					/>
 				</TableCell>
 				<TableCell>
@@ -296,6 +301,7 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 						jobId={job.id}
 						recipient={name ?? phone}
 						status={job.status}
+						onEdit={() => setDrawer({ job, mode: "edit", isOpen: true })}
 						onReschedule={() => reschedule(job)}
 					/>
 				</TableCell>
@@ -420,12 +426,12 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 			</div>
 			{drawer && drawerJob && (
 				<MessageDrawer
-					key={drawerJob.id}
+					key={`${drawerJob.id}:${drawer.mode}`}
 					job={drawerJob}
+					mode={drawer.mode}
+					sessionId={sessionId}
 					isOpen={drawer.isOpen}
-					onClose={() =>
-						setDrawer((current) => current && { ...current, isOpen: false })
-					}
+					onClose={closeDrawer}
 				/>
 			)}
 		</section>

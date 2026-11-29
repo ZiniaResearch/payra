@@ -7,6 +7,7 @@ import {
 	DrawerHeader,
 } from "@/components/base/drawer/drawer";
 import { toast } from "@/components/base/toast/toast";
+import { MessageEditForm } from "./MessageEditForm";
 import { type MessageJob, messageStatusChips } from "./message-job-list";
 import { SCHEDULE_TIME_ZONE } from "./schedule-time-zone";
 
@@ -17,18 +18,20 @@ const scheduledTimeFormat = new Intl.DateTimeFormat("en", {
 	hour12: true,
 });
 
-/** Shows the full SMS and its scheduling details. */
+/** Opens the details or edit view for a scheduled SMS. */
 export function MessageDrawer({
 	job,
+	mode,
+	sessionId,
 	isOpen,
 	onClose,
 }: {
 	job: MessageJob;
+	mode: "details" | "edit";
+	sessionId: string;
 	isOpen: boolean;
 	onClose: () => void;
 }) {
-	const status = messageStatusChips[job.status];
-
 	return (
 		<Drawer
 			placement="end"
@@ -37,6 +40,19 @@ export function MessageDrawer({
 				if (!open) onClose();
 			}}
 		>
+			{mode === "edit" ? (
+				<MessageEditForm job={job} sessionId={sessionId} onClose={onClose} />
+			) : (
+				<MessageDetails job={job} />
+			)}
+		</Drawer>
+	);
+}
+
+function MessageDetails({ job }: { job: MessageJob }) {
+	const status = messageStatusChips[job.status];
+	return (
+		<>
 			<DrawerHeader title="SMS details" />
 			<DrawerBody className="flex flex-col gap-5">
 				<dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-3">
@@ -77,7 +93,7 @@ export function MessageDrawer({
 					Copy message
 				</Button>
 			</DrawerFooter>
-		</Drawer>
+		</>
 	);
 }
 

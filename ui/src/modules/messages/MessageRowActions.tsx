@@ -11,12 +11,14 @@ export function MessageRowActions({
 	jobId,
 	recipient,
 	status,
+	onEdit,
 	onReschedule,
 }: {
 	sessionId: string;
 	jobId: string;
 	recipient: string;
 	status: MessageStatus;
+	onEdit: () => void;
 	onReschedule: () => void;
 }) {
 	const [confirmationStatus, setConfirmationStatus] = useState<MessageStatus>();
@@ -47,7 +49,8 @@ export function MessageRowActions({
 					label="Edit"
 					aria-label={`Edit SMS for ${recipient}`}
 					aria-haspopup="dialog"
-					disabled
+					disabled={deletion.isPending}
+					onPress={onEdit}
 				/>
 			)}
 			{canRescheduleMessage(status) && (
