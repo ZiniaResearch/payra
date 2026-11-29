@@ -41,6 +41,11 @@ export function isMessageStatus(value: unknown): value is MessageStatus {
 	return typeof value === "string" && Object.hasOwn(messageStatusChips, value);
 }
 
+/** Sending jobs cannot be selected or deleted. */
+export function canDeleteMessage(status: MessageStatus) {
+	return status !== "sending";
+}
+
 /** These job outcomes can seed a new Schedule SMS draft. */
 export function canRescheduleMessage(status: MessageStatus) {
 	return (

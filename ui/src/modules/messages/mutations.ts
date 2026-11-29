@@ -228,6 +228,22 @@ export function useDeleteMessageJob(sessionId: string) {
 	return useMessageJobMutation(sessionId, deleteMessageJob);
 }
 
+/** Removes the selected jobs independently, then refreshes history once. */
+export function useDeleteMessageJobs(sessionId: string) {
+	return useMessageJobMutation(sessionId, async (jobIds: readonly string[]) => {
+		const results = await Promise.allSettled(jobIds.map(deleteMessageJob));
+		const failures = results.filter((result) => result.status === "rejected");
+		const sending = failures.filter(({ reason }) =>
+			isMessageJobSendingError(reason),
+		).length;
+		return {
+			deleted: results.length - failures.length,
+			sending,
+			unconfirmed: failures.length - sending,
+		};
+	});
+}
+
 /** Returns the feedback for a failed attempt to delete a job. */
 export function messageJobDeleteError(error: unknown): string {
 	if (

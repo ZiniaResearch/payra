@@ -23,11 +23,13 @@ import {
 	TableRow,
 } from "@/components/base/table/table";
 import { cx } from "@/utils/cx";
+import { DeleteSelectedMessages } from "./DeleteSelectedMessages";
 import { MessageDrawer } from "./MessageDrawer";
 import { MessagePreview } from "./MessagePreview";
 import { MessageRowActions } from "./MessageRowActions";
 import { MessagesToolbar } from "./MessagesToolbar";
 import {
+	canDeleteMessage,
 	MESSAGE_JOBS_PER_PAGE,
 	type MessageJob,
 	type MessageJobFilters,
@@ -161,6 +163,10 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 	});
 	const [searchText, setSearchText] = useState("");
 	const [drawer, setDrawer] = useState<DrawerState | null>(null);
+	const [selection, setSelection] = useState<{
+		view: MessageJobsView;
+		ids: readonly string[];
+	}>();
 	const messages = useQuery(messageJobsQueryOptions(sessionId, view));
 	const total = messages.data?.total;
 	const totalPages =
@@ -173,6 +179,16 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 		view.page > totalPages;
 	const loadingRowsOnly =
 		messages.isPending || messages.isPlaceholderData || outOfRange;
+	const jobs = loadingRowsOnly ? [] : (messages.data?.jobs ?? []);
+	const selectableIds = jobs
+		.filter(({ status }) => canDeleteMessage(status))
+		.map(({ id }) => id);
+	const selectedIds =
+		selection?.view === view
+			? selectableIds.filter((id) => selection.ids.includes(id))
+			: [];
+	const allSelected =
+		selectableIds.length > 0 && selectedIds.length === selectableIds.length;
 	const hasFilters =
 		view.filters.search || view.filters.status || view.filters.prefix;
 	const drawerJob = drawer
@@ -249,6 +265,10 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 		setDrawer((current) => current && { ...current, isOpen: false });
 	}
 
+	function selectJobs(ids: readonly string[]) {
+		setSelection(ids.length ? { view, ids } : undefined);
+	}
+
 	function renderJob(job: MessageJob) {
 		const { name, phone } = job.recipient;
 		const accent = getRecipientAccent(phone.slice(-2));
@@ -261,7 +281,15 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 							slot={null}
 							aria-label={`Select message for ${name ?? phone}`}
 							className="shrink-0"
-							isDisabled
+							isDisabled={!canDeleteMessage(job.status)}
+							isSelected={selectedIds.includes(job.id)}
+							onChange={(checked) =>
+								selectJobs(
+									checked
+										? [...selectedIds, job.id]
+										: selectedIds.filter((id) => id !== job.id),
+								)
+							}
 						/>
 						<Avatar
 							size="md"
@@ -353,7 +381,13 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 					total={total}
 					filters={{ ...view.filters, search: searchText }}
 					onChange={changeFilters}
-				/>
+				>
+					<DeleteSelectedMessages
+						sessionId={sessionId}
+						jobIds={selectedIds}
+						onComplete={() => selectJobs([])}
+					/>
+				</MessagesToolbar>
 				<Table
 					aria-labelledby="messages-title"
 					aria-busy={loadingRowsOnly}
@@ -375,7 +409,12 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 									<Checkbox
 										slot={null}
 										aria-label="Select all messages on this page"
-										isDisabled
+										isDisabled={selectableIds.length === 0}
+										isSelected={allSelected}
+										isIndeterminate={selectedIds.length > 0 && !allSelected}
+										onChange={(checked) =>
+											selectJobs(checked ? selectableIds : [])
+										}
 									/>
 									<SortLabel
 										label="Recipient"
@@ -407,7 +446,8 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 						<TableBody>{loadingRows}</TableBody>
 					) : (
 						<TableBody
-							items={messages.data?.jobs ?? []}
+							items={jobs}
+							dependencies={[view, selection, jobs]}
 							renderEmptyState={renderEmptyState}
 						>
 							{renderJob}

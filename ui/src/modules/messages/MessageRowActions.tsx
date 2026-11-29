@@ -2,7 +2,11 @@ import { RiCalendarScheduleLine, RiEditLine } from "@remixicon/react";
 import { useState } from "react";
 import { toast } from "@/components/base/toast/toast";
 import { InlineDeleteAction, RowActionButton } from "./InlineDeleteAction";
-import { canRescheduleMessage, type MessageStatus } from "./message-job-list";
+import {
+	canDeleteMessage,
+	canRescheduleMessage,
+	type MessageStatus,
+} from "./message-job-list";
 import { messageJobDeleteError, useDeleteMessageJob } from "./mutations";
 
 /** Shows job actions and confirms permanent deletion inline. */
@@ -23,7 +27,7 @@ export function MessageRowActions({
 }) {
 	const [confirmationStatus, setConfirmationStatus] = useState<MessageStatus>();
 	const deletion = useDeleteMessageJob(sessionId);
-	const canDelete = status !== "sending";
+	const canDelete = canDeleteMessage(status);
 	const deletePhase = deletion.isPending
 		? "deleting"
 		: confirmationStatus === status
