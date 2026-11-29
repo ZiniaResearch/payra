@@ -2,14 +2,18 @@ use std::num::NonZeroU32;
 
 use axum::{
     Extension, Json,
-    extract::{Query, State, rejection::QueryRejection},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{StatusCode, header::CACHE_CONTROL},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use uuid::Uuid;
 
-use super::{phone::compact_phone, repository};
+use super::{
+    phone::compact_phone,
+    repository::{self, AccountLock, DeleteJob},
+};
 use crate::modules::auth::AccessIdentity;
 
 /// Fixed page size used by the Messages list.
@@ -141,6 +145,59 @@ pub(super) async fn list(
         [(CACHE_CONTROL, "no-store")],
         Json(JobListResponse { page, total, jobs }),
     ))
+}
+
+pub(super) enum JobDeleteRejection {
+    InvalidId,
+    InactiveSession,
+    NotFound,
+    Sending,
+    Unavailable,
+}
+
+impl From<sqlx::Error> for JobDeleteRejection {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Unavailable
+    }
+}
+
+impl IntoResponse for JobDeleteRejection {
+    fn into_response(self) -> Response {
+        let (status, error) = match self {
+            Self::InvalidId => (StatusCode::BAD_REQUEST, "invalid_sms_job_id"),
+            Self::InactiveSession => (StatusCode::UNAUTHORIZED, "sms_session_inactive"),
+            Self::NotFound => (StatusCode::NOT_FOUND, "sms_job_not_found"),
+            Self::Sending => (StatusCode::CONFLICT, "sms_job_sending"),
+            Self::Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "sms_job_delete_unavailable",
+            ),
+        };
+        (status, Json(serde_json::json!({ "error": error }))).into_response()
+    }
+}
+
+/// Permanently removes an owned job while the gateway is not sending it.
+pub(super) async fn delete(
+    State(pool): State<PgPool>,
+    Extension(identity): Extension<AccessIdentity>,
+    Path(job_id): Path<String>,
+) -> Result<StatusCode, JobDeleteRejection> {
+    let job_id = Uuid::parse_str(&job_id).map_err(|_| JobDeleteRejection::InvalidId)?;
+    let mut tx = pool.begin().await?;
+    if !repository::lock_active_session(&mut tx, identity, AccountLock::KeyShare).await? {
+        return Err(JobDeleteRejection::InactiveSession);
+    }
+
+    match repository::delete_job(&mut tx, identity.account_id(), job_id).await? {
+        DeleteJob::DeletedQueued => repository::notify_jobs_changed(&mut tx).await?,
+        DeleteJob::Deleted => {}
+        DeleteJob::NotFound => return Err(JobDeleteRejection::NotFound),
+        DeleteJob::Sending => return Err(JobDeleteRejection::Sending),
+    }
+    tx.commit().await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn substring_pattern(search: &str) -> String {

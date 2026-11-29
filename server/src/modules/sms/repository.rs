@@ -215,6 +215,44 @@ pub(super) async fn list_jobs(
     Ok((total, jobs))
 }
 
+pub(super) enum DeleteJob {
+    Deleted,
+    DeletedQueued,
+    Sending,
+    NotFound,
+}
+
+pub(super) async fn delete_job(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+    job_id: Uuid,
+) -> Result<DeleteJob, sqlx::Error> {
+    // Read the same locked status for deletion and conflict reporting.
+    let (found, was_queued): (bool, Option<bool>) = sqlx::query_as(
+        "WITH target AS (
+             SELECT id, status FROM sms_jobs
+             WHERE account_id = $1 AND id = $2
+             FOR UPDATE
+         ), deleted AS (
+             DELETE FROM sms_jobs AS job USING target
+             WHERE job.id = target.id AND target.status <> 'sending'
+             RETURNING target.status = 'queued' AS was_queued
+         )
+         SELECT EXISTS (SELECT 1 FROM target), (SELECT was_queued FROM deleted)",
+    )
+    .bind(account_id)
+    .bind(job_id)
+    .fetch_one(connection)
+    .await?;
+
+    Ok(match was_queued {
+        Some(true) => DeleteJob::DeletedQueued,
+        Some(false) => DeleteJob::Deleted,
+        None if found => DeleteJob::Sending,
+        None => DeleteJob::NotFound,
+    })
+}
+
 pub(super) async fn lock_gateway(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     // Claims and results serialize across API instances for the single gateway.
     sqlx::query("SELECT pg_advisory_xact_lock($1)")

@@ -5,7 +5,7 @@ use axum::{
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, patch},
+    routing::{delete, get, patch},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,7 @@ pub(crate) fn routes() -> Router<AppState> {
                 .post(schedule)
                 .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES)),
         )
+        .route("/api/sms/jobs/{job_id}", delete(jobs::delete))
         .route(
             "/api/sms/recipients",
             get(recipients::list)
