@@ -6,13 +6,15 @@ use axum::{
     http::{StatusCode, header::CACHE_CONTROL},
     response::{IntoResponse, Response},
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
     phone::compact_phone,
     repository::{self, AccountLock, DeleteJob},
+    scheduling,
 };
 use crate::modules::auth::AccessIdentity;
 
@@ -147,34 +149,85 @@ pub(super) async fn list(
     ))
 }
 
-pub(super) enum JobDeleteRejection {
+pub(super) enum JobWriteRejection {
     InvalidId,
+    Invalid(&'static str),
     InactiveSession,
     NotFound,
     Sending,
-    Unavailable,
+    NotQueued,
+    Unavailable(&'static str),
 }
 
-impl From<sqlx::Error> for JobDeleteRejection {
-    fn from(_: sqlx::Error) -> Self {
-        Self::Unavailable
-    }
-}
-
-impl IntoResponse for JobDeleteRejection {
+impl IntoResponse for JobWriteRejection {
     fn into_response(self) -> Response {
         let (status, error) = match self {
             Self::InvalidId => (StatusCode::BAD_REQUEST, "invalid_sms_job_id"),
+            Self::Invalid(error) => (StatusCode::UNPROCESSABLE_ENTITY, error),
             Self::InactiveSession => (StatusCode::UNAUTHORIZED, "sms_session_inactive"),
             Self::NotFound => (StatusCode::NOT_FOUND, "sms_job_not_found"),
             Self::Sending => (StatusCode::CONFLICT, "sms_job_sending"),
-            Self::Unavailable => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "sms_job_delete_unavailable",
-            ),
+            Self::NotQueued => (StatusCode::CONFLICT, "sms_job_not_queued"),
+            Self::Unavailable(error) => (StatusCode::SERVICE_UNAVAILABLE, error),
         };
         (status, Json(serde_json::json!({ "error": error }))).into_response()
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UpdateJobRequest {
+    message: Option<String>,
+    send_at: Option<DateTime<Utc>>,
+}
+
+/// Updates the message or schedule of an owned job that is still in the queue.
+pub(super) async fn update(
+    State(pool): State<PgPool>,
+    Extension(identity): Extension<AccessIdentity>,
+    Path(job_id): Path<String>,
+    Json(request): Json<UpdateJobRequest>,
+) -> Result<StatusCode, JobWriteRejection> {
+    let job_id = Uuid::parse_str(&job_id).map_err(|_| JobWriteRejection::InvalidId)?;
+    if let Some(message) = request.message.as_deref() {
+        scheduling::validate_message(message).map_err(JobWriteRejection::Invalid)?;
+    } else if request.send_at.is_none() {
+        return Err(JobWriteRejection::Invalid("empty_sms_job_update"));
+    }
+
+    let unavailable = |_| JobWriteRejection::Unavailable("sms_job_edit_unavailable");
+    let mut tx = begin_job_write(&pool, identity, unavailable).await?;
+    let account_id = identity.account_id();
+    let (queued, send_at, send_by) = repository::lock_job_for_edit(&mut tx, account_id, job_id)
+        .await
+        .map_err(unavailable)?
+        .ok_or(JobWriteRejection::NotFound)?;
+    let now = Utc::now();
+    if !queued || send_by <= now {
+        return Err(JobWriteRejection::NotQueued);
+    }
+    let new_send_at = request.send_at.filter(|time| *time != send_at);
+    if new_send_at.is_some_and(|time| !scheduling::has_send_lead_time(time, now)) {
+        return Err(JobWriteRejection::Invalid("send_time_too_soon"));
+    }
+
+    repository::update_job(
+        &mut tx,
+        account_id,
+        job_id,
+        request.message.as_deref(),
+        new_send_at,
+    )
+    .await
+    .map_err(unavailable)?;
+    if new_send_at.is_some() {
+        repository::notify_jobs_changed(&mut tx)
+            .await
+            .map_err(unavailable)?;
+    }
+    tx.commit().await.map_err(unavailable)?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Permanently removes an owned job while the gateway is not sending it.
@@ -182,22 +235,39 @@ pub(super) async fn delete(
     State(pool): State<PgPool>,
     Extension(identity): Extension<AccessIdentity>,
     Path(job_id): Path<String>,
-) -> Result<StatusCode, JobDeleteRejection> {
-    let job_id = Uuid::parse_str(&job_id).map_err(|_| JobDeleteRejection::InvalidId)?;
-    let mut tx = pool.begin().await?;
-    if !repository::lock_active_session(&mut tx, identity, AccountLock::KeyShare).await? {
-        return Err(JobDeleteRejection::InactiveSession);
-    }
-
-    match repository::delete_job(&mut tx, identity.account_id(), job_id).await? {
-        DeleteJob::DeletedQueued => repository::notify_jobs_changed(&mut tx).await?,
+) -> Result<StatusCode, JobWriteRejection> {
+    let job_id = Uuid::parse_str(&job_id).map_err(|_| JobWriteRejection::InvalidId)?;
+    let unavailable = |_| JobWriteRejection::Unavailable("sms_job_delete_unavailable");
+    let mut tx = begin_job_write(&pool, identity, unavailable).await?;
+    match repository::delete_job(&mut tx, identity.account_id(), job_id)
+        .await
+        .map_err(unavailable)?
+    {
+        DeleteJob::DeletedQueued => repository::notify_jobs_changed(&mut tx)
+            .await
+            .map_err(unavailable)?,
         DeleteJob::Deleted => {}
-        DeleteJob::NotFound => return Err(JobDeleteRejection::NotFound),
-        DeleteJob::Sending => return Err(JobDeleteRejection::Sending),
+        DeleteJob::NotFound => return Err(JobWriteRejection::NotFound),
+        DeleteJob::Sending => return Err(JobWriteRejection::Sending),
     }
-    tx.commit().await?;
+    tx.commit().await.map_err(unavailable)?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn begin_job_write(
+    pool: &PgPool,
+    identity: AccessIdentity,
+    unavailable: fn(sqlx::Error) -> JobWriteRejection,
+) -> Result<Transaction<'_, Postgres>, JobWriteRejection> {
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    if !repository::lock_active_session(&mut tx, identity, AccountLock::KeyShare)
+        .await
+        .map_err(unavailable)?
+    {
+        return Err(JobWriteRejection::InactiveSession);
+    }
+    Ok(tx)
 }
 
 fn substring_pattern(search: &str) -> String {

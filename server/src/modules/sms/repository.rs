@@ -10,6 +10,7 @@ use crate::modules::auth::AccessIdentity;
 
 const SMS_GATEWAY_LOCK: i64 = i64::from_be_bytes(*b"smsclaim");
 const MAX_SAVED_RECIPIENTS: i64 = 30;
+const SEND_WINDOW_HOURS: i32 = 6;
 
 #[derive(Serialize)]
 pub(super) struct SavedRecipient {
@@ -104,7 +105,7 @@ pub(super) async fn insert_jobs(
              account_id, recipient_phone, message_text, send_at, next_attempt_at, send_by
          )
          SELECT $1, recipient.phone, $3, schedule.send_at, schedule.send_at,
-                schedule.send_at + interval '6 hours'
+                schedule.send_at + make_interval(hours => $5)
          FROM selected_recipients AS recipient
          CROSS JOIN unnest($4::timestamptz[]) AS schedule(send_at)
          WHERE (SELECT count(*) FROM selected_recipients) = cardinality($2::uuid[])
@@ -114,6 +115,7 @@ pub(super) async fn insert_jobs(
     .bind(recipient_ids)
     .bind(message)
     .bind(send_times)
+    .bind(SEND_WINDOW_HOURS)
     .fetch_all(connection)
     .await
 }
@@ -213,6 +215,47 @@ pub(super) async fn list_jobs(
         .fetch_one(pool)
         .await?;
     Ok((total, jobs))
+}
+
+pub(super) async fn lock_job_for_edit(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+    job_id: Uuid,
+) -> Result<Option<(bool, DateTime<Utc>, DateTime<Utc>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT status = 'queued', send_at, send_by
+         FROM sms_jobs WHERE account_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(account_id)
+    .bind(job_id)
+    .fetch_optional(connection)
+    .await
+}
+
+/// Applies changes to the owned job locked by the caller.
+pub(super) async fn update_job(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+    job_id: Uuid,
+    message: Option<&str>,
+    send_at: Option<DateTime<Utc>>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sms_jobs
+         SET message_text = COALESCE($3, message_text),
+             send_at = COALESCE($4, send_at),
+             next_attempt_at = COALESCE($4, next_attempt_at),
+             send_by = COALESCE($4::timestamptz + make_interval(hours => $5), send_by)
+         WHERE account_id = $1 AND id = $2",
+    )
+    .bind(account_id)
+    .bind(job_id)
+    .bind(message)
+    .bind(send_at)
+    .bind(SEND_WINDOW_HOURS)
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 pub(super) enum DeleteJob {
