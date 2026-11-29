@@ -292,6 +292,8 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 				</TableCell>
 				<TableCell>
 					<MessageRowActions
+						sessionId={sessionId}
+						jobId={job.id}
 						recipient={name ?? phone}
 						status={job.status}
 						onReschedule={() => reschedule(job)}

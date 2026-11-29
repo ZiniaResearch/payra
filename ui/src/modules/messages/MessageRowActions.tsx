@@ -1,21 +1,44 @@
-import {
-	RiCalendarScheduleLine,
-	RiDeleteBinLine,
-	RiEditLine,
-} from "@remixicon/react";
-import { RowActionButton } from "./InlineDeleteAction";
+import { RiCalendarScheduleLine, RiEditLine } from "@remixicon/react";
+import { useState } from "react";
+import { toast } from "@/components/base/toast/toast";
+import { InlineDeleteAction, RowActionButton } from "./InlineDeleteAction";
 import { canRescheduleMessage, type MessageStatus } from "./message-job-list";
+import { messageJobDeleteError, useDeleteMessageJob } from "./mutations";
 
-/** Shows the actions available for a job and the disabled write controls. */
+/** Shows job actions and confirms permanent deletion inline. */
 export function MessageRowActions({
+	sessionId,
+	jobId,
 	recipient,
 	status,
 	onReschedule,
 }: {
+	sessionId: string;
+	jobId: string;
 	recipient: string;
 	status: MessageStatus;
 	onReschedule: () => void;
 }) {
+	const [confirmationStatus, setConfirmationStatus] = useState<MessageStatus>();
+	const deletion = useDeleteMessageJob(sessionId);
+	const canDelete = status !== "sending";
+	const deletePhase = deletion.isPending
+		? "deleting"
+		: confirmationStatus === status
+			? "confirm"
+			: undefined;
+
+	async function confirmDelete() {
+		if (deletePhase !== "confirm") return;
+		setConfirmationStatus(undefined);
+		try {
+			await deletion.mutateAsync(jobId);
+			toast.success("Message deleted.");
+		} catch (error) {
+			toast.error(messageJobDeleteError(error));
+		}
+	}
+
 	return (
 		<div className="flex items-center justify-end gap-1">
 			{status === "queued" && (
@@ -32,14 +55,16 @@ export function MessageRowActions({
 					icon={RiCalendarScheduleLine}
 					label="Reschedule"
 					aria-label={`Reschedule SMS for ${recipient}`}
+					disabled={deletion.isPending}
 					onPress={onReschedule}
 				/>
 			)}
-			<RowActionButton
-				icon={RiDeleteBinLine}
-				label="Delete"
-				aria-label={`Delete SMS for ${recipient}`}
-				disabled
+			<InlineDeleteAction
+				subject={`SMS for ${recipient}`}
+				phase={deletePhase}
+				onRequest={canDelete ? () => setConfirmationStatus(status) : undefined}
+				onCancel={() => setConfirmationStatus(undefined)}
+				onConfirm={() => void confirmDelete()}
 			/>
 		</div>
 	);

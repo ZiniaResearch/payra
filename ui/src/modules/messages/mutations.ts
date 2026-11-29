@@ -179,6 +179,57 @@ export function recipientErrorMessage(
 	return `Could not ${action} the recipient. Try again.`;
 }
 
+/** Deletes a job and refreshes the current session's filtered history. */
+export function useDeleteMessageJob(sessionId: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		networkMode: "always",
+		retry: false,
+		gcTime: 0,
+		mutationFn: async (jobId: string) => {
+			try {
+				await authenticatedRequest<void>({
+					method: "DELETE",
+					url: `/api/sms/jobs/${encodeURIComponent(jobId)}`,
+					headers: { "X-Requested-With": "XmlHttpRequest" },
+				});
+			} catch (error) {
+				// A previous request may have deleted the job before its reply was lost.
+				const response = isAxiosError<unknown>(error)
+					? error.response
+					: undefined;
+				if (
+					response?.status !== 404 ||
+					readApiErrorCode(response.data) !== "sms_job_not_found"
+				) {
+					throw error;
+				}
+			}
+		},
+		onSettled: () =>
+			queryClient.invalidateQueries({
+				queryKey: messageJobsQueryKey(sessionId),
+			}),
+	});
+}
+
+/** Returns the feedback for a failed attempt to delete a job. */
+export function messageJobDeleteError(error: unknown): string {
+	if (
+		error instanceof AuthenticationRequiredError ||
+		error instanceof SessionRecoveredError
+	) {
+		return error.message;
+	}
+	if (
+		isAxiosError<unknown>(error) &&
+		readApiErrorCode(error.response?.data) === "sms_job_sending"
+	) {
+		return "This message is sending. Try again when it finishes.";
+	}
+	return "Couldn’t confirm deletion. Try again.";
+}
+
 /** Saves a schedule once and exposes the request state to the composer. */
 export function useScheduleSms(sessionId: string) {
 	const queryClient = useQueryClient();
