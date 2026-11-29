@@ -283,7 +283,7 @@ pub(super) async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx:
                  LIMIT 1
                  FOR UPDATE
              )
-             RETURNING id
+             RETURNING id, recipient_phone, message_text
          ), recorded_attempt AS (
              INSERT INTO sms_attempts AS attempt (job_id, attempt_number, claimed_at)
              SELECT id, 1, statement_timestamp() FROM claimed_job
@@ -295,12 +295,12 @@ pub(super) async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx:
          )
          SELECT job.id::text, attempt.attempt_number AS attempt,
                 job.recipient_phone, job.message_text
-         FROM (
-             SELECT job_id, attempt_number FROM open_attempt
-             UNION ALL
-             SELECT job_id, attempt_number FROM recorded_attempt
-         ) AS attempt
-         JOIN sms_jobs AS job ON job.id = attempt.job_id",
+         FROM open_attempt AS attempt
+         JOIN sms_jobs AS job ON job.id = attempt.job_id
+         UNION ALL
+         SELECT job.id::text, attempt.attempt_number, job.recipient_phone, job.message_text
+         FROM recorded_attempt AS attempt
+         JOIN claimed_job AS job ON job.id = attempt.job_id",
     )
     .fetch_optional(&mut *tx)
     .await?;
