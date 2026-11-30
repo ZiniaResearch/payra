@@ -1,3 +1,4 @@
+mod analytics;
 mod credits;
 mod encoding;
 pub(crate) mod gateway;

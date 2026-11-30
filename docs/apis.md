@@ -15,6 +15,7 @@
 | POST | `/api/profile/deletion` | Issue a short-lived account deletion nonce for the current session. |
 | DELETE | `/api/profile` | Verify the nonce and signed browser proof, delete the account and its session and SMS records, and clear its cookies. |
 | GET | `/api/sms/credits/balance` | Return the signed-in account’s available SMS credits and expiry. |
+| GET | `/api/sms/analytics` | Return daily SMS outcomes and upcoming queued totals for the signed-in account. |
 | GET | `/api/sms/recipients` | List the signed-in account’s saved recipients. |
 | POST | `/api/sms/recipients` | Save a phone number with an optional name. |
 | PATCH | `/api/sms/recipients/{recipient_id}` | Update the signed-in account’s saved recipient. |
@@ -38,6 +39,15 @@ check the active session and use the shared browser Origin rules.
 reserved_credits, expires_at }` and `Cache-Control: no-store`. The expiry is an
 RFC 3339 timestamp. With no unexpired balance, both credit counts are `0` and
 the expiry is `null`.
+
+`GET /api/sms/analytics` accepts `period=today|week|month` and defaults to
+`week`. The response contains `activity: [{ date, sent, issues }]` for the
+selected period and `upcoming: [{ date, queued }]` for tomorrow through the
+following six days. Dates use calendar days in `Asia/Dhaka` and are
+grouped by the job’s scheduled date. Days without activity contain zeros.
+Issues include final failed, partial, unknown, and expired jobs, including
+queued jobs whose deadline has passed. Invalid periods return
+`400 invalid_sms_analytics_query`.
 
 `GET /api/sms/jobs` returns `200 OK` with `{ page, total, jobs }` and
 `Cache-Control: no-store`. Each job is `{ id, recipient: { phone, name },

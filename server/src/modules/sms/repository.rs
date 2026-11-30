@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use sqlx::{
     FromRow, PgConnection, PgPool, Postgres, QueryBuilder, Row, postgres::PgRow, types::Json,
@@ -325,6 +325,79 @@ pub(super) async fn list_jobs(
         .fetch_one(pool)
         .await?;
     Ok((total, jobs))
+}
+
+#[derive(Serialize)]
+struct ActivityDay {
+    date: NaiveDate,
+    sent: i64,
+    issues: i64,
+}
+
+#[derive(Serialize)]
+struct UpcomingDay {
+    date: NaiveDate,
+    queued: i64,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct AnalyticsSummary {
+    activity: Vec<ActivityDay>,
+    upcoming: Vec<UpcomingDay>,
+}
+
+/// Aggregates scheduled dates for the signed-in account in one statement.
+pub(super) async fn analytics_summary(
+    pool: &PgPool,
+    account_id: Uuid,
+    history_days: i32,
+) -> Result<AnalyticsSummary, sqlx::Error> {
+    let rows: Vec<(NaiveDate, bool, i64, i64, i64)> = sqlx::query_as(
+        "WITH bounds AS (
+             SELECT statement_timestamp() AS now,
+                    (statement_timestamp() AT TIME ZONE 'Asia/Dhaka')::date AS today
+         ), counts AS (
+             SELECT (job.send_at AT TIME ZONE 'Asia/Dhaka')::date AS date,
+                    count(*) FILTER (WHERE job.status = 'sent') AS sent,
+                    count(*) FILTER (
+                        WHERE job.status IN ('failed', 'partial', 'unknown', 'expired')
+                           OR (job.status = 'queued' AND job.send_by <= bounds.now)
+                    ) AS issues,
+                    count(*) FILTER (
+                        WHERE job.status = 'queued' AND job.send_by > bounds.now
+                    ) AS queued
+             FROM sms_jobs AS job
+             CROSS JOIN bounds
+             WHERE job.account_id = $1
+               AND job.send_at >= ((bounds.today + 1 - $2::integer)::timestamp AT TIME ZONE 'Asia/Dhaka')
+               AND job.send_at < ((bounds.today + 8)::timestamp AT TIME ZONE 'Asia/Dhaka')
+               AND job.status <> 'cancelled'
+             GROUP BY 1
+         )
+         SELECT bounds.today + days.day_offset,
+                days.day_offset > 0,
+                coalesce(counts.sent, 0),
+                coalesce(counts.issues, 0),
+                coalesce(counts.queued, 0)
+         FROM bounds
+         CROSS JOIN generate_series(1 - $2::integer, 7) AS days(day_offset)
+         LEFT JOIN counts ON counts.date = bounds.today + days.day_offset
+         ORDER BY days.day_offset",
+    )
+    .bind(account_id)
+    .bind(history_days)
+    .fetch_all(pool)
+    .await?;
+
+    let mut response = AnalyticsSummary::default();
+    for (date, upcoming, sent, issues, queued) in rows {
+        if upcoming {
+            response.upcoming.push(UpcomingDay { date, queued });
+        } else {
+            response.activity.push(ActivityDay { date, sent, issues });
+        }
+    }
+    Ok(response)
 }
 
 pub(super) struct EditableJob {
