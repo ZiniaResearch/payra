@@ -17,6 +17,8 @@ const PERIODS = ["AM", "PM"];
 
 export const PAST_TIME_HINT = "This time has already passed.";
 export const TAKEN_TIME_HINT = "This time is already selected.";
+/** Shown when a time falls outside the account's credit validity. */
+export const CREDIT_EXPIRY_HINT = "Choose a time before credits expire.";
 
 export function minuteOfDay(time: Time) {
 	return time.hour * 60 + time.minute;
@@ -25,6 +27,7 @@ export function minuteOfDay(time: Time) {
 interface ScheduleTimeOptionsProps {
 	value: Time | null;
 	minimum?: Time;
+	maximum?: Time;
 	currentTime?: Time;
 	leadTimeHint: string;
 	takenMinutes: ReadonlySet<number>;
@@ -35,6 +38,7 @@ interface ScheduleTimeOptionsProps {
 export function ScheduleTimeOptions({
 	value,
 	minimum,
+	maximum,
 	currentTime,
 	leadTimeHint,
 	takenMinutes,
@@ -45,7 +49,6 @@ export function ScheduleTimeOptions({
 	const hour = value?.hour ?? minimum?.hour ?? 9;
 	const minute = value?.minute ?? minimum?.minute ?? 0;
 	const afternoon = hour >= 12;
-	const earliestHour = minimum?.hour ?? 0;
 	const hourOffset = afternoon ? 12 : 0;
 
 	function earlyTimeHint(lastMinute: number) {
@@ -54,17 +57,16 @@ export function ScheduleTimeOptions({
 			: leadTimeHint;
 	}
 
-	function minuteUnavailableReason(option: string) {
-		const optionMinute = Number(option);
-		const dayMinute = hour * 60 + optionMinute;
-		if (minimum && dayMinute < minuteOfDay(minimum))
-			return earlyTimeHint(dayMinute);
-		if (takenMinutes.has(dayMinute)) return TAKEN_TIME_HINT;
+	function rangeUnavailableReason(first: number, last: number) {
+		if (minimum && last < minuteOfDay(minimum)) return earlyTimeHint(last);
+		if (maximum && first > minuteOfDay(maximum)) return CREDIT_EXPIRY_HINT;
 	}
 
 	function selectTime(selectedHour: number, selectedMinute: number) {
 		const next = new Time(selectedHour, selectedMinute);
-		onChange(minimum && next.compare(minimum) < 0 ? minimum : next);
+		if (minimum && next.compare(minimum) < 0) onChange(minimum);
+		else if (maximum && next.compare(maximum) > 0) onChange(maximum);
+		else onChange(next);
 	}
 
 	return (
@@ -77,6 +79,7 @@ export function ScheduleTimeOptions({
 					label="Time"
 					value={value}
 					minValue={minimum}
+					maxValue={maximum}
 					onChange={onChange}
 					hourCycle={12}
 					isInvalid={invalidReason !== undefined}
@@ -94,10 +97,8 @@ export function ScheduleTimeOptions({
 					options={HOURS}
 					selected={value ? twoDigits(hour % 12 || 12) : null}
 					unavailableReason={(item) => {
-						const optionHour = (Number(item) % 12) + hourOffset;
-						return optionHour < earliestHour
-							? earlyTimeHint(optionHour * 60 + 59)
-							: undefined;
+						const first = ((Number(item) % 12) + hourOffset) * 60;
+						return rangeUnavailableReason(first, first + 59);
 					}}
 					onSelect={(item) =>
 						selectTime((Number(item) % 12) + hourOffset, minute)
@@ -107,18 +108,23 @@ export function ScheduleTimeOptions({
 					label="Minute"
 					options={MINUTES}
 					selected={value ? twoDigits(minute) : null}
-					unavailableReason={minuteUnavailableReason}
+					unavailableReason={(item) => {
+						const dayMinute = hour * 60 + Number(item);
+						return (
+							rangeUnavailableReason(dayMinute, dayMinute) ??
+							(takenMinutes.has(dayMinute) ? TAKEN_TIME_HINT : undefined)
+						);
+					}}
 					onSelect={(item) => selectTime(hour, Number(item))}
 				/>
 				<TimeColumn
 					label="AM or PM"
 					options={PERIODS}
 					selected={value ? (afternoon ? "PM" : "AM") : null}
-					unavailableReason={(item) =>
-						item === "AM" && earliestHour >= 12
-							? earlyTimeHint(12 * 60 - 1)
-							: undefined
-					}
+					unavailableReason={(item) => {
+						const first = item === "PM" ? 12 * 60 : 0;
+						return rangeUnavailableReason(first, first + 12 * 60 - 1);
+					}}
 					onSelect={(item) =>
 						selectTime((hour % 12) + (item === "PM" ? 12 : 0), minute)
 					}

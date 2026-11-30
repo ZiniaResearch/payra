@@ -1,4 +1,5 @@
 import { fromAbsolute, toCalendarDate, toTime } from "@internationalized/date";
+import { useQuery } from "@tanstack/react-query";
 import { type SubmitEvent, useId, useState } from "react";
 import { Button } from "@/components/base/buttons/button";
 import {
@@ -9,6 +10,7 @@ import {
 import { SpinnerGlyph } from "@/components/base/spinner/spinner";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { toast } from "@/components/base/toast/toast";
+import { creditBalanceQueryOptions } from "@/modules/billing/queries";
 import type { MessageJob } from "./message-job-list";
 import { messageJobEditFeedback, useEditMessageJob } from "./mutations";
 import {
@@ -16,6 +18,7 @@ import {
 	ScheduleDateTimePicker,
 	scheduleInstant,
 } from "./ScheduleDateTimePicker";
+import { CREDIT_EXPIRY_HINT } from "./ScheduleTimeOptions";
 import { SCHEDULE_TIME_ZONE } from "./schedule-time-zone";
 
 const NO_OTHER_SEND_TIMES: ScheduleDateTime[] = [];
@@ -41,20 +44,31 @@ export function MessageEditForm({
 		return { date: toCalendarDate(scheduled), time: toTime(scheduled) };
 	});
 	const edit = useEditMessageJob(sessionId);
+	const balance = useQuery(creditBalanceQueryOptions(sessionId));
+	const creditExpiresAt = balance.isError ? undefined : balance.data?.expiresAt;
 	const editedInstant = scheduleInstant(sendTime);
 	const timeChanged =
 		editedInstant.getTime() !== Date.parse(original.scheduledAt);
 	const messageChanged = message !== original.message;
+	const timeOutsideCreditValidity =
+		timeChanged &&
+		(!creditExpiresAt ||
+			editedInstant.getTime() >= Date.parse(creditExpiresAt));
 	const feedback = edit.error ? messageJobEditFeedback(edit.error) : undefined;
 	const canEdit = job.status === "queued" && !feedback?.unavailable;
 	const canSave =
 		canEdit &&
 		!edit.isPending &&
+		!timeOutsideCreditValidity &&
 		message.trim().length > 0 &&
 		(messageChanged || timeChanged);
 	const errorMessage =
 		feedback?.message ??
-		(!canEdit ? "This message is no longer queued." : undefined);
+		(!canEdit
+			? "This message is no longer queued."
+			: timeOutsideCreditValidity
+				? CREDIT_EXPIRY_HINT
+				: undefined);
 
 	function submit(event: SubmitEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -103,6 +117,7 @@ export function MessageEditForm({
 							<ScheduleDateTimePicker
 								rowNumber={1}
 								value={sendTime}
+								creditExpiresAt={creditExpiresAt}
 								otherSendTimes={NO_OTHER_SEND_TIMES}
 								onChange={(value) => {
 									setSendTime(value);

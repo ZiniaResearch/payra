@@ -220,6 +220,7 @@ function ScheduleMessageForm({
 					<ScheduleSendTimes
 						sendTimes={sendTimes}
 						setSendTimes={setSendTimes}
+						creditExpiresAt={creditBalance?.expiresAt}
 					/>
 				</div>
 
