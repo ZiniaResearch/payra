@@ -1,3 +1,4 @@
+mod credits;
 mod encoding;
 pub(crate) mod gateway;
 mod jobs;

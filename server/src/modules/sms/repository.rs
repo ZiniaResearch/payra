@@ -89,6 +89,22 @@ pub(super) async fn lock_active_session(
     Ok(session.is_some_and(|(idle, absolute)| idle > now && absolute > now))
 }
 
+/// Finds the newest unexpired balance for the account.
+pub(super) async fn find_active_credit_balance(
+    pool: &PgPool,
+    account_id: Uuid,
+) -> Result<Option<(i32, DateTime<Utc>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT available_credits, expires_at FROM sms_credit_balances
+         WHERE account_id = $1 AND expires_at > statement_timestamp()
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await
+}
+
 pub(super) async fn insert_jobs(
     connection: &mut PgConnection,
     account_id: Uuid,

@@ -14,6 +14,7 @@
 | PUT | `/api/profile/avatar` | Upload raw JPEG, PNG, or WebP bytes. Returns the updated profile. |
 | POST | `/api/profile/deletion` | Issue a short-lived account deletion nonce for the current session. |
 | DELETE | `/api/profile` | Verify the nonce and signed browser proof, delete the account and its session and SMS records, and clear its cookies. |
+| GET | `/api/sms/credits/balance` | Return the signed-in account’s available SMS credits and expiry. |
 | GET | `/api/sms/recipients` | List the signed-in account’s saved recipients. |
 | POST | `/api/sms/recipients` | Save a phone number with an optional name. |
 | PATCH | `/api/sms/recipients/{recipient_id}` | Update the signed-in account’s saved recipient. |
@@ -32,6 +33,11 @@ See [authentication and account profile](auth.md) for request bodies, responses,
 
 Browser SMS routes require the signed-in account's access JWT. Writes also
 check the active session and use the shared browser Origin rules.
+
+`GET /api/sms/credits/balance` returns `200 OK` with `{ available_credits,
+expires_at }` and `Cache-Control: no-store`. The expiry is an RFC 3339
+timestamp. With no unexpired balance, the response contains `0` credits and a
+`null` expiry.
 
 `GET /api/sms/jobs` returns `200 OK` with `{ page, total, jobs }` and
 `Cache-Control: no-store`. Each job is `{ id, recipient: { phone, name },
