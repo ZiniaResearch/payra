@@ -1,8 +1,8 @@
 import { RiCoinsFill } from "@remixicon/react";
 import { useQuery } from "@tanstack/react-query";
+import { formatCredits } from "./credit-format";
 import { creditBalanceQueryOptions } from "./queries";
 
-const creditNumber = new Intl.NumberFormat("en-US");
 const expiryDate = new Intl.DateTimeFormat("en-US", {
 	dateStyle: "medium",
 	timeZone: "Asia/Dhaka",
@@ -11,9 +11,7 @@ const expiryDate = new Intl.DateTimeFormat("en-US", {
 /** Shows the current SMS credit balance above the sidebar theme control. */
 export function SidebarCreditBalance({ sessionId }: { sessionId: string }) {
 	const { data, isError } = useQuery(creditBalanceQueryOptions(sessionId));
-	const label = data
-		? `${creditNumber.format(data.availableCredits)} ${data.availableCredits === 1 ? "credit" : "credits"}`
-		: "Credits";
+	const label = data ? formatCredits(data.availableCredits) : "Credits";
 	const expires = data?.expiresAt;
 	const requestStatus = isError ? "Balance unavailable" : "Loading…";
 	const detail = expires
