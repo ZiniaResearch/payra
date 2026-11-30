@@ -19,15 +19,17 @@ and acknowledgment of the gateway's report.
 phone-prefix filters, sortable columns, and a details drawer. Failed, partially
 sent, unknown, and expired jobs can open a new Schedule SMS draft one at a time.
 Users can edit a queued job’s message and send time, or delete eligible jobs
-individually or through the current page’s checkboxes. Credits, payments,
-consent, carrier delivery receipts, and production deployment remain planned.
+individually or through the current page’s checkboxes. Beta users spend
+manually granted credits. Payments, consent, carrier delivery receipts, and
+production deployment remain planned.
 
 ## Frontend navigation and loading
 
 The sidebar order is **Schedule SMS** (`/messages/new`), **Messages**
 (`/messages`), **Analytics** (`/analytics`), and **Buy Credits** (`/billing`).
-Analytics and Buy Credits are page shells. Contacts are managed within Schedule
-SMS, and the account menu opens the profile modal. The pathless `_protected`
+Analytics is a page shell. Buy Credits shows preview packs and directs beta
+users to the admin. Contacts are managed within Schedule SMS, and the account
+menu opens the profile modal. The pathless `_protected`
 layout shares the sidebar, theme control, and logout. There is no dashboard URL
 prefix. Header integration and mobile navigation are deferred. See
 [frontend ownership](architecture.md#ui-layout).
@@ -46,15 +48,15 @@ Missing/expired access uses the shared lock/recheck/signed-refresh/retry flow. T
 | --- | --- |
 | Accounts | The first Google sign-in creates a personal account. Each account owns its recipients, schedules, orders, and credit balance. |
 | Scheduling | Each submission can select multiple recipients and up to five send times. Each recipient/time pair creates an SMS job. Queued jobs support message and time edits. Jobs outside the Sending status support permanent deletion. |
-| Bundles | Small, Mid, and Large are one-time purchases. Each adds a fixed number of credits to the same balance. Customers can buy another full bundle at any balance. |
+| Bundles | One-time purchases with configurable credits, price, and validity. A purchase before expiry extends the active balance and rolls over remaining credits. A purchase after expiry starts a fresh balance. |
 | Payments | Customers pay in BDT through bKash or Nagad on hosted checkout. A verified payment grants credits. |
 | Status | Messages shows each job's current status, with the gateway's send result separate from any future carrier delivery receipt. |
 
-The example pack sizes are **25, 100, and 500 credits**. Quantities and prices are configurable. Confirm SMS costs and gateway fees before setting live prices. Credits from multiple purchases share one balance and remain available until used or refunded.
+The beta catalog previews 20 credits for ৳10 and 40 credits for ৳20 with
+365-day validity. Actual beta grants and their expiry are set by the admin.
 
-Under the planned pricing model, one credit covers one SMS segment, including
-any sender identification or opt-out text added to the message. The current
-editor shows a character count; the server validates the encoded part count.
+One credit covers one SMS segment. The schedule editor shows the encoded cost
+while typing, and the server checks the encoded part count.
 Bangla, emoji, and some punctuation can change how much text fits in one
 segment. [SMS encoding and segmentation](https://www.twilio.com/docs/glossary/what-sms-character-limit)
 
@@ -108,29 +110,25 @@ flowchart LR
 
 ## Credit lifecycle
 
-This section describes planned billing behavior. Scheduling currently saves
-jobs without checking or deducting credits.
-
-The credit ledger is an append-only record of changes. A balance row holds the current available and reserved totals. Update both inside the same PostgreSQL transaction. The balance must stay nonnegative and match the sum of ledger changes.
+The beta balance stores available and reserved totals. Each scheduled job
+records its balance ID and held credits. Changes to a job and its balance
+commit in one PostgreSQL transaction.
 
 | Event | Available change | Reserved change |
 | --- | ---: | ---: |
-| Verified purchase of a bundle of `n` credits | +n | 0 |
-| Queue one message | −1 | +1 |
-| Provider accepts the message | 0 | −1 |
-| Queued message deleted, expired, or definitively failed before acceptance | +1 | −1 |
-| Provider outcome is unknown | 0 | 0 |
+| Queue a job costing `n` parts | −n | +n |
+| Change the queued message cost by `d` parts | −d | +d |
+| Gateway reports `sent` | 0 | −n |
+| Queued job deleted or expired, or gateway reports final `failed`, `partial`, or `unknown` | +n while the original balance is active | −n |
+| Job is waiting for a retry or a gateway result | 0 | 0 |
 
-For example, after buying 25 credits and scheduling three texts, a customer has 22 available and three reserved. Deleting one before it sends gives them 23 available and two reserved. Once the provider accepts a text, that reservation is consumed even if the carrier later reports it undelivered. Show this rule alongside the balance and send history.
+For example, a 25-credit balance becomes 22 available and three reserved
+after scheduling three one-part messages. Deleting one before it sends leaves
+23 available and two reserved. The other jobs retain their reservations
+through retries. A replay of a saved gateway result leaves the balance intact.
 
-Each purchase grants credits once. Each job gets one reservation for its
-segment cost and one eventual settlement, either consumption or release.
-Retries retain the original reservation. An unknown outcome stays reserved
-until the provider or an operator can establish whether the SMS was accepted.
-Link each verified refund or reversal to its original order and apply the
-corresponding ledger adjustment once. If the available balance is insufficient,
-keep the adjustment pending and pause scheduling and sending for that account
-until an operator resolves it.
+Purchase grants, payment reversals, and an append-only credit ledger are
+future payment work.
 
 ## Payment lifecycle
 
