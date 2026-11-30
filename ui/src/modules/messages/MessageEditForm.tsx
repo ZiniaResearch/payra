@@ -26,6 +26,7 @@ import {
 	MAX_SMS_PARTS,
 	SMS_PART_LIMIT_MESSAGE,
 } from "./sms-parts";
+import { useSmsRequest } from "./sms-request";
 
 const NO_OTHER_SEND_TIMES: ScheduleDateTime[] = [];
 
@@ -51,7 +52,8 @@ export function MessageEditForm({
 		return { date: toCalendarDate(scheduled), time: toTime(scheduled) };
 	});
 	const edit = useEditMessageJob(sessionId);
-	const balance = useQuery(creditBalanceQueryOptions(sessionId));
+	const request = useSmsRequest();
+	const balance = useQuery(creditBalanceQueryOptions(sessionId, request));
 	const creditExpiresAt = balance.isError ? undefined : balance.data?.expiresAt;
 	const editedInstant = scheduleInstant(sendTime);
 	const timeChanged = editedInstant.getTime() !== original.scheduledAt;

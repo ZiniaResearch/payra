@@ -1,12 +1,16 @@
 import { queryOptions } from "@tanstack/react-query";
+import type { SmsRequest } from "@/modules/messages/sms-request";
 import { authenticatedRequest } from "@/shared/api/request";
 
 /** Fetches and caches the signed-in account's SMS credit balance. */
-export function creditBalanceQueryOptions(sessionId: string) {
+export function creditBalanceQueryOptions(
+	sessionId: string,
+	request: SmsRequest = authenticatedRequest,
+) {
 	return queryOptions({
 		queryKey: ["sms", "credits", "balance", sessionId] as const,
 		queryFn: async ({ signal }) => {
-			const response = await authenticatedRequest<unknown>({
+			const response = await request({
 				method: "GET",
 				url: "/api/sms/credits/balance",
 				signal,

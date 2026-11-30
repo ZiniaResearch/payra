@@ -3,10 +3,11 @@ import {
 	AuthenticationRequiredError,
 	SessionRecoveredError,
 } from "@/modules/auth/refresh";
-import { authenticatedRequest, readApiErrorCode } from "@/shared/api/request";
+import { readApiErrorCode } from "@/shared/api/request";
 import { SMS_JOBS_PATH } from "./message-job-list";
 import type { RecipientId } from "./recipient";
 import { SMS_PART_LIMIT_MESSAGE } from "./sms-parts";
+import type { SmsRequest } from "./sms-request";
 
 /** The message, saved contacts, and UTC send times of a complete draft. */
 export interface ScheduleInput {
@@ -101,9 +102,10 @@ function scheduleError(error: unknown) {
 /** Submits a draft and confirms the receipt without retrying an uncertain save. */
 export async function saveSchedule(
 	input: ScheduleInput,
+	request: SmsRequest,
 ): Promise<ScheduleResult> {
 	try {
-		const response = await authenticatedRequest<unknown>({
+		const response = await request({
 			method: "POST",
 			url: SMS_JOBS_PATH,
 			headers: { "X-Requested-With": "XmlHttpRequest" },

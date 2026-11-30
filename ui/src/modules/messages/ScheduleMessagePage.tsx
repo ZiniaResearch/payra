@@ -26,6 +26,7 @@ import {
 } from "./ScheduleSendTimes";
 import { ScheduleSaveError } from "./schedule-api";
 import { countDraftSmsParts, countSmsParts, MAX_SMS_PARTS } from "./sms-parts";
+import { useSmsRequest } from "./sms-request";
 
 const protectedRoute = getRouteApi("/_protected");
 const INITIAL_SEND_TIMES: readonly ScheduleSendTimeRow[] = [
@@ -36,6 +37,7 @@ const EMPTY_RECIPIENT_IDS: ReadonlySet<RecipientId> = new Set();
 /** Opens a fresh scheduling draft for the current browser session. */
 export function ScheduleMessagePage() {
 	const { sessionId } = protectedRoute.useRouteContext();
+	const navigate = useNavigate();
 	const rescheduleJobId = useLocation({
 		select: ({ state }) => state.rescheduleJobId,
 	});
@@ -44,19 +46,35 @@ export function ScheduleMessagePage() {
 			key={`${sessionId}:${rescheduleJobId ?? ""}`}
 			sessionId={sessionId}
 			rescheduleJobId={rescheduleJobId}
+			onRescheduled={() =>
+				void navigate({ to: "/messages/new", replace: true })
+			}
 		/>
 	) : null;
 }
 
-function ScheduleMessageForm({
+/** Composes and saves an SMS draft using the current workspace transport. */
+export function ScheduleMessageForm({
 	sessionId,
 	rescheduleJobId,
+	initialDraft,
+	onRescheduled,
+	recipientPageSize,
+	className,
 }: {
 	sessionId: string;
-	rescheduleJobId: string | undefined;
+	rescheduleJobId?: string;
+	initialDraft?: {
+		message: string;
+		recipientPhone: string;
+		sendTimes: readonly ScheduleSendTimeRow[];
+	};
+	onRescheduled?: () => void;
+	recipientPageSize?: number;
+	className?: string;
 }) {
-	const navigate = useNavigate();
 	const queryClient = useQueryClient();
+	const request = useSmsRequest();
 	const [rescheduleSource] = useState(() =>
 		rescheduleJobId
 			? queryClient.getQueryData<MessageJob>(
@@ -64,13 +82,18 @@ function ScheduleMessageForm({
 				)
 			: undefined,
 	);
-	const [message, setMessage] = useState(rescheduleSource?.message ?? "");
+	const [message, setMessage] = useState(
+		rescheduleSource?.message ?? initialDraft?.message ?? "",
+	);
 	const [messageLimitReached, setMessageLimitReached] = useState(false);
 	const [recipientSelection, setRecipientSelection] =
 		useState<ReadonlySet<RecipientId>>();
-	const savedRecipients = useQuery(savedRecipientsQueryOptions(sessionId));
-	const balance = useQuery(creditBalanceQueryOptions(sessionId));
-	const sourcePhone = rescheduleSource?.recipient.phone;
+	const savedRecipients = useQuery(
+		savedRecipientsQueryOptions(sessionId, request),
+	);
+	const balance = useQuery(creditBalanceQueryOptions(sessionId, request));
+	const sourcePhone =
+		rescheduleSource?.recipient.phone ?? initialDraft?.recipientPhone;
 	const normalizedPhone = sourcePhone && normalizeRecipientPhone(sourcePhone);
 	const matchingRecipient = savedRecipients.data?.find(
 		({ phone }) => phone === normalizedPhone,
@@ -86,7 +109,9 @@ function ScheduleMessageForm({
 		recipientSelection === undefined
 			? localRecipientPhone(normalizedPhone)
 			: undefined;
-	const [sendTimes, setSendTimes] = useState(INITIAL_SEND_TIMES);
+	const [sendTimes, setSendTimes] = useState(
+		initialDraft?.sendTimes ?? INITIAL_SEND_TIMES,
+	);
 	const schedule = useScheduleSms(sessionId);
 	const pendingRecipientChanges = useIsMutating({
 		mutationKey: savedRecipientChangeKey(sessionId),
@@ -160,7 +185,7 @@ function ScheduleMessageForm({
 							queryKey: rescheduleDraftKey(sessionId, rescheduleJobId),
 							exact: true,
 						});
-						void navigate({ to: "/messages/new", replace: true });
+						onRescheduled?.();
 					}
 				},
 				onSettled: () => {
@@ -173,7 +198,10 @@ function ScheduleMessageForm({
 	return (
 		<section
 			aria-labelledby="schedule-message-title"
-			className="flex min-h-full flex-col gap-6 pt-14 pe-4 pb-4 ps-6 sm:pe-6 sm:pb-6 sm:ps-10"
+			className={cx(
+				"flex min-h-full flex-col gap-6 pt-14 pe-4 pb-4 ps-6 sm:pe-6 sm:pb-6 sm:ps-10",
+				className,
+			)}
 		>
 			<header className="mx-auto flex w-full max-w-7xl flex-col gap-3">
 				<h1 id="schedule-message-title" className="text-title-2-medium">
@@ -183,7 +211,7 @@ function ScheduleMessageForm({
 			</header>
 
 			<div
-				className="mx-auto grid w-full max-w-7xl gap-6 lg:grid-cols-2"
+				className="mx-auto grid w-full max-w-7xl gap-6 @xl:grid-cols-2 lg:grid-cols-2"
 				inert={schedule.isPending}
 			>
 				<div className="flex min-w-0 flex-col gap-6">
@@ -224,13 +252,14 @@ function ScheduleMessageForm({
 					/>
 				</div>
 
-				<div className="min-w-0 lg:border-s lg:border-separator-border lg:ps-6">
+				<div className="min-w-0 @xl:border-s @xl:border-separator-border @xl:ps-6 lg:border-s lg:border-separator-border lg:ps-6">
 					<ScheduleRecipients
 						sessionId={sessionId}
 						savedRecipients={savedRecipients}
 						selectedRecipients={recipientIds}
 						setSelectedRecipients={setRecipientIds}
 						suggestedQuery={suggestedRecipientQuery}
+						pageSize={recipientPageSize}
 					/>
 				</div>
 			</div>

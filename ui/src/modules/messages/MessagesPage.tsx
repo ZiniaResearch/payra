@@ -39,6 +39,7 @@ import {
 import { messageJobsQueryOptions, rescheduleDraftKey } from "./queries";
 import { getRecipientAccent } from "./recipient-accent";
 import { SCHEDULE_TIME_ZONE } from "./schedule-time-zone";
+import { useSmsRequest } from "./sms-request";
 
 const protectedRoute = getRouteApi("/_protected");
 const SEARCH_DEBOUNCE_MS = 250;
@@ -149,14 +150,32 @@ function SortLabel({
 /** Lists scheduled SMS jobs and their current status. */
 export function MessagesPage() {
 	const { sessionId } = protectedRoute.useRouteContext();
+	const navigate = useNavigate();
 	return sessionId ? (
-		<MessagesList key={sessionId} sessionId={sessionId} />
+		<MessagesList
+			key={sessionId}
+			sessionId={sessionId}
+			onReschedule={(rescheduleJobId) =>
+				void navigate({ to: "/messages/new", state: { rescheduleJobId } })
+			}
+		/>
 	) : null;
 }
 
-function MessagesList({ sessionId }: { sessionId: string }) {
-	const navigate = useNavigate();
+/** Lists SMS jobs and their actions in the current workspace. */
+export function MessagesList({
+	sessionId,
+	onReschedule,
+	className,
+	tableClassName,
+}: {
+	sessionId: string;
+	onReschedule: (jobId: string) => void;
+	className?: string;
+	tableClassName?: string;
+}) {
 	const queryClient = useQueryClient();
+	const request = useSmsRequest();
 	const [view, setView] = useState<MessageJobsView>({
 		page: 1,
 		filters: { search: "" },
@@ -167,7 +186,7 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 		view: MessageJobsView;
 		ids: readonly string[];
 	}>();
-	const messages = useQuery(messageJobsQueryOptions(sessionId, view));
+	const messages = useQuery(messageJobsQueryOptions(sessionId, view, request));
 	const total = messages.data?.total;
 	const totalPages =
 		total === undefined
@@ -255,10 +274,7 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 
 	function reschedule(job: MessageJob) {
 		queryClient.setQueryData(rescheduleDraftKey(sessionId, job.id), job);
-		void navigate({
-			to: "/messages/new",
-			state: { rescheduleJobId: job.id },
-		});
+		onReschedule(job.id);
 	}
 
 	function closeDrawer() {
@@ -366,7 +382,10 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 	return (
 		<section
 			aria-labelledby="messages-title"
-			className="flex min-h-full flex-col gap-6 pt-14 pe-4 pb-4 ps-6 sm:pe-6 sm:pb-6 sm:ps-10"
+			className={cx(
+				"flex min-h-full flex-col gap-6 pt-14 pe-4 pb-4 ps-6 sm:pe-6 sm:pb-6 sm:ps-10",
+				className,
+			)}
 		>
 			<header className="mx-auto flex w-full max-w-7xl flex-col gap-3">
 				<div className="flex items-center justify-between gap-3">
@@ -392,7 +411,7 @@ function MessagesList({ sessionId }: { sessionId: string }) {
 					aria-labelledby="messages-title"
 					aria-busy={loadingRowsOnly}
 					size="md"
-					className="min-w-4xl table-fixed"
+					className={cx("min-w-4xl table-fixed", tableClassName)}
 					sortDescriptor={view.sort}
 					onSortChange={changeSort}
 				>
