@@ -1,11 +1,29 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useRedirectIfSignedIn } from "@/modules/auth/use-redirect-if-signed-in";
+import {
+	redirectIfSignedInBeforeLoad,
+	useRedirectIfSignedIn,
+} from "@/modules/auth/use-redirect-if-signed-in";
+import { LandingPage } from "@/modules/landing/LandingPage";
 
-export const Route = createFileRoute("/")({ component: App });
+export const Route = createFileRoute("/")({
+	beforeLoad: redirectIfSignedInBeforeLoad,
+	head: () => ({
+		meta: [
+			{ title: "Payra · Schedule SMS" },
+			{
+				name: "description",
+				content:
+					"Schedule personal SMS in Bangladesh and track when each message is sent.",
+			},
+		],
+	}),
+	component: App,
+});
 
 function App() {
-	const canShowPage = useRedirectIfSignedIn();
+	const { checkedSignedOut } = Route.useRouteContext();
+	const canShowPage = useRedirectIfSignedIn(checkedSignedOut);
 	if (!canShowPage) return null;
 
-	return <main className="bg-stone-400">Hello</main>;
+	return <LandingPage />;
 }
