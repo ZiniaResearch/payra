@@ -119,9 +119,10 @@ export function InlineDeleteAction({
 				) : (
 					<Chip
 						variant="caption"
-						className={cx(pillClassName, "gap-1 bg-transparent")}
+						color="lime"
+						className={cx(pillClassName, "gap-1")}
 					>
-						<RiCheckLine aria-hidden className="size-3 text-text-primary" />
+						<RiCheckLine aria-hidden className="size-3" />
 						Deleted
 					</Chip>
 				)}

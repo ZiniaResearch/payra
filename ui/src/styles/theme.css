@@ -729,48 +729,48 @@
 		transparent
 	);
 
-	/* Figma's dark table status pairs. */
+	/* Match the dark status shades on the page surface with opaque fills. */
 	--color-status-lime-background: color-mix(
 		in srgb,
 		var(--color-lime-950) 60%,
-		transparent
+		var(--color-background-full)
 	);
 	--color-status-lime-text: var(--color-lime-500);
 	--color-status-yellow-background: color-mix(
 		in srgb,
 		var(--color-yellow-950) 60%,
-		transparent
+		var(--color-background-full)
 	);
 	--color-status-yellow-text: var(--color-yellow-500);
 	--color-credit-icon: var(--color-yellow-500);
 	--color-status-rose-background: color-mix(
 		in srgb,
 		var(--color-rose-950) 60%,
-		transparent
+		var(--color-background-full)
 	);
 	--color-status-rose-text: var(--color-rose-500);
 	--color-status-cyan-background: color-mix(
 		in srgb,
 		var(--color-cyan-950) 60%,
-		transparent
+		var(--color-background-full)
 	);
 	--color-status-cyan-text: var(--color-cyan-400);
 	--color-status-orange-background: color-mix(
 		in srgb,
 		var(--color-orange-950) 60%,
-		transparent
+		var(--color-background-full)
 	);
 	--color-status-orange-text: var(--color-orange-500);
 	--color-status-blue-background: color-mix(
 		in srgb,
 		var(--color-blue-950) 60%,
-		transparent
+		var(--color-background-full)
 	);
 	--color-status-blue-text: var(--color-blue-300);
 	--color-status-purple-background: color-mix(
 		in srgb,
 		var(--color-purple-900) 50%,
-		transparent
+		var(--color-background-full)
 	);
 	--color-status-purple-text: var(--color-purple-300);
 	--color-status-dot-green-halo: color-mix(

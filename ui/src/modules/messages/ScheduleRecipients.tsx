@@ -164,7 +164,6 @@ function SelectedRecipientChip({
 			variant="caption"
 			className={cx(
 				"min-h-8.5 max-w-full px-1 py-px whitespace-normal",
-				accent.chipClassName,
 				name ? "gap-1.5" : "gap-0.5",
 			)}
 		>
