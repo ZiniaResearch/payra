@@ -6,6 +6,7 @@ import {
 import { authenticatedRequest, readApiErrorCode } from "@/shared/api/request";
 import { SMS_JOBS_PATH } from "./message-job-list";
 import type { RecipientId } from "./recipient";
+import { SMS_PART_LIMIT_MESSAGE } from "./sms-parts";
 
 /** The message, saved contacts, and UTC send times of a complete draft. */
 export interface ScheduleInput {
@@ -19,8 +20,8 @@ export class ScheduleSaveError extends Error {
 	/** Identifies this error at the scheduling boundary. */
 	readonly _tag = "ScheduleSaveError" as const;
 
-	/** Describes whether Payra could confirm that it did not save the schedule. */
-	readonly outcome: "rejected" | "unconfirmed";
+	/** Distinguishes balance rejections from other confirmed or uncertain outcomes. */
+	readonly outcome: "rejected" | "credit_rejected" | "unconfirmed";
 
 	constructor(outcome: ScheduleSaveError["outcome"], message: string) {
 		super(message);
@@ -63,14 +64,26 @@ function scheduleError(error: unknown) {
 				"A selected recipient is no longer available. Choose your recipients again.",
 			);
 		case "message_too_long":
-			return new ScheduleSaveError(
-				"rejected",
-				"Shorten your message to 5 SMS parts or fewer.",
-			);
+			return new ScheduleSaveError("rejected", SMS_PART_LIMIT_MESSAGE);
 		case "send_time_too_soon":
 			return new ScheduleSaveError(
 				"rejected",
 				"One of your send times is now too close. Choose a later time.",
+			);
+		case "sms_credit_balance_inactive":
+			return new ScheduleSaveError(
+				"credit_rejected",
+				"You have no active credits.",
+			);
+		case "insufficient_sms_credits":
+			return new ScheduleSaveError(
+				"credit_rejected",
+				"Not enough credits for this schedule.",
+			);
+		case "send_time_outside_credit_validity":
+			return new ScheduleSaveError(
+				"credit_rejected",
+				"Choose send times before your credits expire.",
 			);
 	}
 

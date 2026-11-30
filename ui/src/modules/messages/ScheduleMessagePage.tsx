@@ -1,12 +1,14 @@
 import { RiErrorWarningLine } from "@remixicon/react";
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useLocation, useNavigate } from "@tanstack/react-router";
-import { type SetStateAction, useRef, useState } from "react";
+import { type SetStateAction, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/base/buttons/button";
 import { Divider } from "@/components/base/divider/divider";
 import { SpinnerGlyph } from "@/components/base/spinner/spinner";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { toast } from "@/components/base/toast/toast";
+import { formatCredits } from "@/modules/billing/credit-format";
+import { creditBalanceQueryOptions } from "@/modules/billing/queries";
 import { cx } from "@/utils/cx";
 import type { MessageJob } from "./message-job-list";
 import { savedRecipientChangeKey, useScheduleSms } from "./mutations";
@@ -23,6 +25,7 @@ import {
 	ScheduleSendTimes,
 } from "./ScheduleSendTimes";
 import { ScheduleSaveError } from "./schedule-api";
+import { countDraftSmsParts, countSmsParts, MAX_SMS_PARTS } from "./sms-parts";
 
 const protectedRoute = getRouteApi("/_protected");
 const INITIAL_SEND_TIMES: readonly ScheduleSendTimeRow[] = [
@@ -62,9 +65,11 @@ function ScheduleMessageForm({
 			: undefined,
 	);
 	const [message, setMessage] = useState(rescheduleSource?.message ?? "");
+	const [messageLimitReached, setMessageLimitReached] = useState(false);
 	const [recipientSelection, setRecipientSelection] =
 		useState<ReadonlySet<RecipientId>>();
 	const savedRecipients = useQuery(savedRecipientsQueryOptions(sessionId));
+	const balance = useQuery(creditBalanceQueryOptions(sessionId));
 	const sourcePhone = rescheduleSource?.recipient.phone;
 	const normalizedPhone = sourcePhone && normalizeRecipientPhone(sourcePhone);
 	const matchingRecipient = savedRecipients.data?.find(
@@ -87,15 +92,39 @@ function ScheduleMessageForm({
 		mutationKey: savedRecipientChangeKey(sessionId),
 	});
 	const submitting = useRef(false);
-	const appliedTimes = sendTimes
-		.map(({ value }) => value)
-		.filter((value) => value !== null);
+	const appliedTimes = useMemo(
+		() =>
+			sendTimes.flatMap(({ value }) => (value ? [scheduleInstant(value)] : [])),
+		[sendTimes],
+	);
+	const smsParts = countDraftSmsParts(message);
+	const totalCredits = smsParts * recipientIds.size * appliedTimes.length;
+	const creditBalance = balance.isError ? undefined : balance.data;
+	const availableCredits = creditBalance?.availableCredits;
+	const expiresAt = creditBalance?.expiresAt
+		? Date.parse(creditBalance.expiresAt)
+		: undefined;
+	const outsideCreditValidity =
+		expiresAt !== undefined &&
+		appliedTimes.some((time) => time.getTime() >= expiresAt);
+	const creditIssue = outsideCreditValidity
+		? "Choose send times before credits expire"
+		: availableCredits !== undefined && totalCredits > availableCredits
+			? `${formatCredits(totalCredits - availableCredits)} short`
+			: undefined;
+	const creditBalanceStatus =
+		balance.isError || balance.fetchStatus === "paused"
+			? "Balance unavailable"
+			: "Checking balance…";
+	const creditDetail =
+		availableCredits === undefined ? creditBalanceStatus : creditIssue;
 	const canSchedule =
 		pendingRecipientChanges === 0 &&
-		message.trim().length > 0 &&
-		recipientIds.size > 0 &&
-		appliedTimes.length > 0 &&
-		appliedTimes.length === sendTimes.length;
+		totalCredits > 0 &&
+		appliedTimes.length === sendTimes.length &&
+		smsParts <= MAX_SMS_PARTS &&
+		availableCredits !== undefined &&
+		!creditIssue;
 	const unconfirmed =
 		schedule.error instanceof ScheduleSaveError &&
 		schedule.error.outcome === "unconfirmed";
@@ -117,13 +146,12 @@ function ScheduleMessageForm({
 			{
 				message,
 				recipientIds: [...recipientIds],
-				sendTimes: appliedTimes.map((time) =>
-					scheduleInstant(time).toISOString(),
-				),
+				sendTimes: appliedTimes.map((time) => time.toISOString()),
 			},
 			{
 				onSuccess: () => {
 					setMessage("");
+					setMessageLimitReached(false);
 					setRecipientSelection(EMPTY_RECIPIENT_IDS);
 					setSendTimes(INITIAL_SEND_TIMES);
 					toast.success("SMS scheduled.");
@@ -168,13 +196,31 @@ function ScheduleMessageForm({
 						maxRows={8}
 						resize="vertical"
 						showCount
+						hint={
+							<span
+								className="inline-flex flex-wrap gap-x-2"
+								aria-live="polite"
+							>
+								<span>{formatCredits(smsParts)}</span>
+								{messageLimitReached && (
+									<span className="text-text-error-primary">
+										{MAX_SMS_PARTS}-part limit reached
+									</span>
+								)}
+							</span>
+						}
 						value={message}
-						onChange={setMessage}
+						onChange={(next) => {
+							const exceedsLimit = countSmsParts(next) > MAX_SMS_PARTS;
+							setMessageLimitReached(exceedsLimit);
+							if (!exceedsLimit) setMessage(next);
+						}}
 					/>
 
 					<ScheduleSendTimes
 						sendTimes={sendTimes}
 						setSendTimes={setSendTimes}
+						creditExpiresAt={creditBalance?.expiresAt}
 					/>
 				</div>
 
@@ -203,6 +249,17 @@ function ScheduleMessageForm({
 						<RiErrorWarningLine className="size-4 shrink-0" aria-hidden />
 						{schedule.error.message}
 					</p>
+				)}
+				{totalCredits > 0 && (
+					<output
+						className={cx(
+							"text-body-2-regular tabular-nums text-text-secondary",
+							creditIssue && "text-text-error-primary",
+						)}
+					>
+						{formatCredits(totalCredits)} total
+						{creditDetail && ` · ${creditDetail}`}
+					</output>
 				)}
 				<Button
 					className="shrink-0"

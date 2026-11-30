@@ -1,4 +1,5 @@
 import { fromAbsolute, toCalendarDate, toTime } from "@internationalized/date";
+import { useQuery } from "@tanstack/react-query";
 import { type SubmitEvent, useId, useState } from "react";
 import { Button } from "@/components/base/buttons/button";
 import {
@@ -9,6 +10,8 @@ import {
 import { SpinnerGlyph } from "@/components/base/spinner/spinner";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { toast } from "@/components/base/toast/toast";
+import { formatCredits } from "@/modules/billing/credit-format";
+import { creditBalanceQueryOptions } from "@/modules/billing/queries";
 import type { MessageJob } from "./message-job-list";
 import { messageJobEditFeedback, useEditMessageJob } from "./mutations";
 import {
@@ -16,7 +19,13 @@ import {
 	ScheduleDateTimePicker,
 	scheduleInstant,
 } from "./ScheduleDateTimePicker";
+import { CREDIT_EXPIRY_HINT } from "./ScheduleTimeOptions";
 import { SCHEDULE_TIME_ZONE } from "./schedule-time-zone";
+import {
+	countDraftSmsParts,
+	MAX_SMS_PARTS,
+	SMS_PART_LIMIT_MESSAGE,
+} from "./sms-parts";
 
 const NO_OTHER_SEND_TIMES: ScheduleDateTime[] = [];
 
@@ -31,30 +40,48 @@ export function MessageEditForm({
 	onClose: () => void;
 }) {
 	const formId = useId();
-	const [original] = useState(job);
+	const [original] = useState(() => ({
+		message: job.message,
+		scheduledAt: Date.parse(job.scheduledAt),
+		smsParts: countDraftSmsParts(job.message),
+	}));
 	const [message, setMessage] = useState(original.message);
 	const [sendTime, setSendTime] = useState(() => {
-		const scheduled = fromAbsolute(
-			Date.parse(original.scheduledAt),
-			SCHEDULE_TIME_ZONE,
-		);
+		const scheduled = fromAbsolute(original.scheduledAt, SCHEDULE_TIME_ZONE);
 		return { date: toCalendarDate(scheduled), time: toTime(scheduled) };
 	});
 	const edit = useEditMessageJob(sessionId);
+	const balance = useQuery(creditBalanceQueryOptions(sessionId));
+	const creditExpiresAt = balance.isError ? undefined : balance.data?.expiresAt;
 	const editedInstant = scheduleInstant(sendTime);
-	const timeChanged =
-		editedInstant.getTime() !== Date.parse(original.scheduledAt);
+	const timeChanged = editedInstant.getTime() !== original.scheduledAt;
 	const messageChanged = message !== original.message;
+	const smsParts = messageChanged
+		? countDraftSmsParts(message)
+		: original.smsParts;
+	const messageTooLong = messageChanged && smsParts > MAX_SMS_PARTS;
+	const timeOutsideCreditValidity =
+		timeChanged &&
+		(!creditExpiresAt ||
+			editedInstant.getTime() >= Date.parse(creditExpiresAt));
 	const feedback = edit.error ? messageJobEditFeedback(edit.error) : undefined;
 	const canEdit = job.status === "queued" && !feedback?.unavailable;
 	const canSave =
 		canEdit &&
 		!edit.isPending &&
-		message.trim().length > 0 &&
+		!timeOutsideCreditValidity &&
+		!messageTooLong &&
+		smsParts > 0 &&
 		(messageChanged || timeChanged);
 	const errorMessage =
 		feedback?.message ??
-		(!canEdit ? "This message is no longer queued." : undefined);
+		(!canEdit
+			? "This message is no longer queued."
+			: messageTooLong
+				? SMS_PART_LIMIT_MESSAGE
+				: timeOutsideCreditValidity
+					? CREDIT_EXPIRY_HINT
+					: undefined);
 
 	function submit(event: SubmitEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -103,6 +130,7 @@ export function MessageEditForm({
 							<ScheduleDateTimePicker
 								rowNumber={1}
 								value={sendTime}
+								creditExpiresAt={creditExpiresAt}
 								otherSendTimes={NO_OTHER_SEND_TIMES}
 								onChange={(value) => {
 									setSendTime(value);
@@ -117,6 +145,11 @@ export function MessageEditForm({
 						autoResize
 						maxRows={10}
 						showCount
+						hint={
+							<span aria-live="polite">
+								{editCreditSummary(original.smsParts, smsParts)}
+							</span>
+						}
 						value={message}
 						onChange={(value) => {
 							setMessage(value);
@@ -150,4 +183,16 @@ export function MessageEditForm({
 			</DrawerFooter>
 		</>
 	);
+}
+
+function editCreditSummary(originalParts: number, editedParts: number): string {
+	const editedCost = formatCredits(editedParts);
+	const difference = editedParts - originalParts;
+	if (difference === 0) return editedCost;
+
+	const comparison = `${formatCredits(originalParts)} → ${editedCost}`;
+	if (editedParts === 0 || editedParts > MAX_SMS_PARTS) return comparison;
+
+	const change = formatCredits(Math.abs(difference));
+	return `${comparison} · ${change} ${difference > 0 ? "more" : "less"}`;
 }

@@ -21,10 +21,12 @@ export const Route = createFileRoute("/_protected")({
 });
 
 function ProtectedLayout() {
+	const { sessionId } = Route.useRouteContext();
+
 	return (
 		<DirectionProvider locale="en">
 			<div className="flex min-h-svh gap-3 bg-background-full p-3 text-text-primary">
-				<Sidebar />
+				<Sidebar sessionId={sessionId} />
 				<div className="flex min-w-0 flex-1 flex-col">
 					<main className="min-w-0 flex-1">
 						<Outlet />

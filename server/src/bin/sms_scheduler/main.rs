@@ -13,9 +13,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let database_url = env::var("DATABASE_URL")?;
-    // One connection for LISTEN and one for queue checks and notifications.
+    // Keep a connection available for each timer while the listener holds its own.
     let pool = PgPoolOptions::new()
-        .max_connections(2)
+        .max_connections(3)
         .connect_lazy(&database_url)?;
     scheduler::run(&pool).await?;
     Ok(())

@@ -3,7 +3,7 @@ use serde::Deserialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::repository::{lock_gateway, notify_jobs_changed};
+use super::repository::{adjust_reserved_credits, lock_gateway, notify_jobs_changed};
 
 const MAX_ATTEMPTS: i32 = 2;
 const RETRY_DELAY: TimeDelta = TimeDelta::minutes(15);
@@ -45,7 +45,8 @@ pub(super) async fn record_result(
 
     let assignment = sqlx::query(
         "SELECT attempt.attempt_number, attempt.result_status, job.status = 'sending' AS is_sending,
-                job.next_attempt_at, job.send_by, clock_timestamp() AS checked_at
+                job.next_attempt_at, job.send_by, job.credit_balance_id, job.credits_reserved,
+                clock_timestamp() AS checked_at
          FROM sms_jobs AS job
          LEFT JOIN sms_attempts AS attempt ON attempt.job_id = job.id
          WHERE job.id = $1
@@ -82,9 +83,9 @@ pub(super) async fn record_result(
     let previous_due_at: DateTime<Utc> = assignment.try_get("next_attempt_at")?;
     let send_by: DateTime<Utc> = assignment.try_get("send_by")?;
     let retry_at = (checked_at + RETRY_DELAY).max(previous_due_at);
+    let sent = matches!(outcome, SmsOutcome::Sent);
     let next_attempt_at =
-        (!matches!(outcome, SmsOutcome::Sent) && attempt < MAX_ATTEMPTS && retry_at < send_by)
-            .then_some(retry_at);
+        (!sent && attempt < MAX_ATTEMPTS && retry_at < send_by).then_some(retry_at);
 
     sqlx::query(
         "WITH recorded_result AS (
@@ -93,7 +94,8 @@ pub(super) async fn record_result(
          )
          UPDATE sms_jobs AS job
          SET status = CASE WHEN $3::timestamptz IS NULL THEN $2 ELSE 'queued' END,
-             next_attempt_at = COALESCE($3, job.next_attempt_at)
+             next_attempt_at = COALESCE($3, job.next_attempt_at),
+             credits_reserved = CASE WHEN $3 IS NULL THEN 0 ELSE job.credits_reserved END
          FROM recorded_result
          WHERE job.id = recorded_result.job_id",
     )
@@ -104,6 +106,14 @@ pub(super) async fn record_result(
     .await?;
     if next_attempt_at.is_some() {
         notify_jobs_changed(&mut tx).await?;
+    } else {
+        adjust_reserved_credits(
+            &mut tx,
+            assignment.try_get("credit_balance_id")?,
+            -assignment.try_get::<i32, _>("credits_reserved")?,
+            !sent,
+        )
+        .await?;
     }
 
     tx.commit().await?;

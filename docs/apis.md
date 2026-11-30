@@ -14,6 +14,7 @@
 | PUT | `/api/profile/avatar` | Upload raw JPEG, PNG, or WebP bytes. Returns the updated profile. |
 | POST | `/api/profile/deletion` | Issue a short-lived account deletion nonce for the current session. |
 | DELETE | `/api/profile` | Verify the nonce and signed browser proof, delete the account and its session and SMS records, and clear its cookies. |
+| GET | `/api/sms/credits/balance` | Return the signed-in account’s available SMS credits and expiry. |
 | GET | `/api/sms/recipients` | List the signed-in account’s saved recipients. |
 | POST | `/api/sms/recipients` | Save a phone number with an optional name. |
 | PATCH | `/api/sms/recipients/{recipient_id}` | Update the signed-in account’s saved recipient. |
@@ -32,6 +33,11 @@ See [authentication and account profile](auth.md) for request bodies, responses,
 
 Browser SMS routes require the signed-in account's access JWT. Writes also
 check the active session and use the shared browser Origin rules.
+
+`GET /api/sms/credits/balance` returns `200 OK` with `{ available_credits,
+reserved_credits, expires_at }` and `Cache-Control: no-store`. The expiry is an
+RFC 3339 timestamp. With no unexpired balance, both credit counts are `0` and
+the expiry is `null`.
 
 `GET /api/sms/jobs` returns `200 OK` with `{ page, total, jobs }` and
 `Cache-Control: no-store`. Each job is `{ id, recipient: { phone, name },
@@ -59,22 +65,36 @@ message must be nonblank and fit within five encoded SMS parts. Recipient IDs
 must be unique and belong to the signed-in account. Supply one to five RFC 3339
 timestamps in distinct minutes, at least 10 minutes ahead at minute precision.
 Payra copies each contact's current number into the jobs and saves one job per
-recipient and send time. If any selected contact is unavailable, no jobs are
-saved. A successful save returns `201 Created` with `{ job_ids }`.
+recipient and send time. Each job reserves one credit per encoded SMS part.
+Payra locks the active credit balance, checks that every send time is before its
+expiry, then moves the total from available to reserved in the same transaction
+that inserts the jobs. A rejected request leaves the queue and balance intact.
+A successful save returns `201 Created` with `{ job_ids }`.
+
+Credit checks return `422 sms_credit_balance_inactive` when there is no active
+balance, `422 insufficient_sms_credits` when the total exceeds the available
+balance, or `422 send_time_outside_credit_validity` when a send time reaches or
+passes the balance expiry.
 
 `PATCH /api/sms/jobs/{job_id}` accepts `message`, `send_at`, or both. The job
 must still be queued and within its send window. The message follows the same
 five-part limit as scheduling. A new send time must be at least 10 minutes ahead
 at minute precision. It becomes both `send_at` and `next_attempt_at`, with
 `send_by` six hours later. The scheduler is notified on commit when the time
-changes. The recipient and any existing attempt are retained. Success returns
+changes. The recipient and any existing attempt are retained. A reserved job
+charges or releases the part-count difference against its original balance in
+the same transaction. A new send time must be before that balance expires.
+Existing jobs created before credit reservations retain their original charge,
+and a new send time on those jobs must be before the current balance expires.
+Credit rejections use the same `422` codes as scheduling. Success returns
 `204 No Content`. An ineligible job returns `409 sms_job_not_queued`. A missing
 job or a job owned by another account returns `404 sms_job_not_found`.
 
 `DELETE /api/sms/jobs/{job_id}` returns `204 No Content` after deleting the job
 and its attempt. It returns `409 sms_job_sending` while the gateway is sending
 and `404 sms_job_not_found` if the job is missing or belongs to another account.
-Deleting a queued job wakes the scheduler on commit.
+Deleting a queued job releases its reservation and wakes the scheduler on
+commit. Deleting a settled job leaves the balance unchanged.
 
 **Delete selected** confirms once, then calls the same DELETE route for each
 selected job on the current page. Each deletion succeeds or fails independently.
@@ -110,6 +130,12 @@ returns `401` for a missing or incorrect key. The gateway routes return
 `POST /api/sms/gateway/jobs/{job_id}/result` accepts `{ attempt, status }`. Status is `sent`, `failed`, `partial`, or `unknown`. Payra commits the result before returning `200 OK` with `{ id, attempt }`. A matching replay receives the same acknowledgment. If the job is gone, Payra returns the acknowledgment so the phone can clear its pending report. An existing job with no attempt gets `404`. A stale attempt or conflicting result gets `409`.
 
 Payra allows two total attempts. It requeues a failed, partial, or unknown first attempt for 15 minutes later if that time is before `send_by`. Requeueing and saving the outcome share a transaction that wakes the scheduler on commit. The next claim increments the attempt on the same row and clears the previous result.
+
+Retries reuse the original reservation. A final `sent` consumes it. A final
+`failed`, `partial`, or `unknown` releases it in the result transaction, and a
+matching replay acknowledges the same result. The scheduler expires unclaimed
+jobs at `send_by` and releases their reservations even when the phone is
+offline. Released credits return to their original balance while it is active.
 
 ## Android gateway routes in the Bun mock
 

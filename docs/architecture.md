@@ -43,8 +43,8 @@ Deferred:
 | Workspace/settings/support | Sidebar UI is installed; product actions are not connected or persisted. |
 | Profile | No standalone `/profile` page, avatar cropping tools, or custom cover uploads. |
 | Sign-in routing | Redirecting signed-in browsers away from `/login` and requiring sign-out before a new login are planned, not enforced yet. |
-| Product pages | `/` is a public placeholder; `/analytics` and `/billing` are page shells. Pricing, consent, credits, and payments remain planned. |
-| Scheduling safeguards | Idempotent schedule submissions, automatic expiry transitions, and carrier delivery receipts are deferred. |
+| Product pages | `/` is a public placeholder and `/analytics` is a page shell. `/billing` shows preview packs for beta users. Checkout, payments, and consent remain planned. |
+| Scheduling safeguards | Idempotent schedule submissions and carrier delivery receipts are deferred. |
 | Deployment/hardening | No application Dockerfiles/Caddy stack, migration subcommand, auth rate limits, or automated auth regression coverage. |
 
 No request-session tracker, per-login generation, additional cancellation
@@ -360,17 +360,20 @@ are stored.
 | `sms_recipients` | Saved contacts with a normalized Bangladeshi mobile number, optional name, and unique `(account_id, phone)`. Recipient writes lock the account before the session and serialize the 30-contact cap check. |
 | `sms_jobs` | One SMS per recipient and scheduled instant, scoped to the owning account. Stores the phone and text, scheduled `send_at`, current `next_attempt_at`, six-hour `send_by`, and current status. The list looks up the current contact name by account and stored phone number. |
 | `sms_attempts` | One current or latest attempt row per job: attempt number, claim time, and optional result. A partial unique index permits only one open claim across the queue. A new attempt replaces the previous attempt details. |
+| `sms_credit_balances` | Available and reserved credits for an account and expiry date. Each credit-backed job records the balance that funded it and the credits it still holds. |
 
 1. **Save.** `POST /api/sms/jobs` verifies the account's selected recipients and
-   writes the full recipient × send-time batch in one transaction. The
+   reserves credits and writes the full recipient × send-time batch in one transaction. The
    transaction publishes `sms_jobs_changed` on commit. Initially
    `next_attempt_at` equals `send_at`.
-2. **Wake.** `sms_scheduler` listens for `sms_jobs_changed` and arms a timer
-   from the earliest future queued `next_attempt_at`. It rechecks on startup
-   and reconnect. When work is due, the scheduler publishes `sms_work_available`;
+2. **Wake.** `sms_scheduler` listens for `sms_jobs_changed` and wakes both the
+   send task and the expiry task. Each task has its own timer and checks the
+   queue on startup and reconnect. When work is due, the send task publishes
+   `sms_work_available`.
    Axum relays a `work_available` notice over the gateway WebSocket. A notice
    does not change job status. Axum also checks for work or an outstanding
-   assignment when the phone connects.
+   assignment when the phone connects. The scheduler expires queued jobs at
+   `send_by` and settles their held credits even while the phone is offline.
 3. **Claim and send.** The gateway HTTP claim transaction returns the existing
    open assignment or claims the earliest eligible job within its send window,
    marks it `sending`, and records the attempt. Claims and results are
@@ -381,27 +384,26 @@ are stored.
    acknowledgment arrives. A matching report replay returns the same
    acknowledgment while the attempt is current. If a first `failed`, `partial`,
    or `unknown` result can retry within `send_by`, the transaction returns the
-   job to `queued`, updates `next_attempt_at`, and wakes the scheduler.
+   job to `queued`, updates `next_attempt_at`, and wakes the scheduler. A
+   terminal result settles the reservation in the same transaction.
 
 Browser edits and deletes check the live session and ownership in the same
 transaction that locks the job. An edit applies only while it is queued and
 within its window. Changing the send time updates `send_at`, `next_attempt_at`,
-and `send_by` together. Delete cascades to the linked attempt and rejects jobs
-that are sending. An edit that moves the time or a delete of a queued job
-notifies the scheduler on commit.
+and `send_by` together. Changing the message adjusts the held credits by the
+part-count difference. Delete cascades to the linked attempt, releases queued
+reservations, and rejects jobs that are sending. An edit that moves the time or
+a delete of a queued job notifies the scheduler on commit.
 
 The [system design](system-design.md#message-lifecycle) defines the implemented
 statuses and how a send result differs from a delivery receipt.
 
 ### Planned product work
 
-1. **Credits.** Check and record credits in the same transaction that saves
-   jobs; a gateway retry reuses the original job and must not charge again.
-   Credit settlement and release are described in
-   [system design](system-design.md#credit-lifecycle).
-2. **Payments.** Verify checkout with the provider, then confirm the order and
-   grant credits once in one database transaction. Reconcile delayed provider
-   notifications. Use exact integer minor units for payment amounts.
+Verify checkout with the provider, then confirm the order and grant credits
+once in one database transaction. Reconcile delayed provider notifications.
+Use exact integer minor units for payment amounts. Beta credit reservations and
+settlement are described in the [system design](system-design.md#credit-lifecycle).
 
 Recipient consent, delivery receipts, and production deployment remain future
 work. See [launch checks](system-design.md#launch-checks).

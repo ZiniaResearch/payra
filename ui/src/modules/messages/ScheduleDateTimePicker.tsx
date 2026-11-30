@@ -8,7 +8,7 @@ import {
 	type ZonedDateTime,
 } from "@internationalized/date";
 import { RiCalendarLine } from "@remixicon/react";
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Calendar, Dialog, Popover, useLocale } from "react-aria-components";
 import { Button } from "@/components/base/buttons/button";
 import {
@@ -18,6 +18,7 @@ import {
 } from "@/components/base/date-picker/shared";
 import { Tooltip, TooltipTrigger } from "@/components/base/tooltip/tooltip";
 import {
+	CREDIT_EXPIRY_HINT,
 	minuteOfDay,
 	PAST_TIME_HINT,
 	ScheduleTimeOptions,
@@ -43,6 +44,12 @@ function earliestSendTime(now = Date.now()) {
 		(currentMinute + MIN_LEAD_MINUTES) * MINUTE_MS,
 		SCHEDULE_TIME_ZONE,
 	);
+}
+
+function lastSendTime(expiresAt: string) {
+	// The expiry is exclusive and the picker offers whole minutes.
+	const lastMinute = Math.ceil(Date.parse(expiresAt) / MINUTE_MS) - 1;
+	return fromAbsolute(lastMinute * MINUTE_MS, SCHEDULE_TIME_ZONE);
 }
 
 export interface ScheduleDateTime {
@@ -83,13 +90,16 @@ function takenMinutesOn(
 function nextAvailableTime(
 	preferred: Time,
 	minimum: Time | undefined,
+	maximum: Time | undefined,
 	taken: ReadonlySet<number>,
 ) {
 	const first = minimum ? minuteOfDay(minimum) : 0;
-	const start = Math.max(minuteOfDay(preferred), first);
+	const last = maximum ? minuteOfDay(maximum) : MINUTES_PER_DAY - 1;
+	if (first > last) return null;
+	const start = Math.min(last, Math.max(minuteOfDay(preferred), first));
 	let minute = start;
 	while (taken.has(minute)) {
-		minute = minute + 1 < MINUTES_PER_DAY ? minute + 1 : first;
+		minute = minute < last ? minute + 1 : first;
 		if (minute === start) return null;
 	}
 	return new Time(Math.floor(minute / 60), minute % 60);
@@ -97,22 +107,22 @@ function nextAvailableTime(
 
 function firstAvailableSendTime(
 	earliest: ZonedDateTime,
+	latest: ZonedDateTime,
 	sendTimes: ScheduleDateTime[],
-): ScheduleDateTime {
-	let date = toCalendarDate(earliest);
-	let minimum = toTime(earliest);
-	let time = nextAvailableTime(
-		minimum,
-		minimum,
-		takenMinutesOn(date, sendTimes),
-	);
-
-	while (!time) {
-		date = date.add({ days: 1 });
-		minimum = MIDNIGHT;
-		time = nextAvailableTime(minimum, minimum, takenMinutesOn(date, sendTimes));
+): ScheduleDateTime | null {
+	const start = toCalendarDate(earliest);
+	const end = toCalendarDate(latest);
+	for (let date = start; date.compare(end) <= 0; date = date.add({ days: 1 })) {
+		const minimum = date.compare(start) === 0 ? toTime(earliest) : MIDNIGHT;
+		const time = nextAvailableTime(
+			minimum,
+			minimum,
+			date.compare(end) === 0 ? toTime(latest) : undefined,
+			takenMinutesOn(date, sendTimes),
+		);
+		if (time) return { date, time };
 	}
-	return { date, time };
+	return null;
 }
 
 interface PickerDraft {
@@ -121,30 +131,36 @@ interface PickerDraft {
 	earliest: ZonedDateTime;
 }
 
-function isBeforeCutoff(
+function compareWithCutoff(
 	{ date, time }: Pick<PickerDraft, "date" | "time">,
 	cutoff: ZonedDateTime,
 ) {
-	if (!date) return false;
-	const day = date.compare(toCalendarDate(cutoff));
+	if (!date) return 0;
 	return (
-		day < 0 || (day === 0 && time !== null && time.compare(toTime(cutoff)) < 0)
+		date.compare(toCalendarDate(cutoff)) || (time?.compare(toTime(cutoff)) ?? 0)
 	);
 }
 
 function refreshDraft(
 	current: PickerDraft,
 	earliest: ZonedDateTime,
+	latest: ZonedDateTime | null,
 	otherSendTimes: ScheduleDateTime[],
 ): PickerDraft {
+	if (!current.date && latest) {
+		const next = firstAvailableSendTime(earliest, latest, otherSendTimes);
+		if (next) return { ...next, earliest };
+	}
 	if (current.earliest.compare(earliest) === 0) return current;
 	if (
 		current.date &&
 		current.time &&
-		!isBeforeCutoff(current, current.earliest) &&
-		isBeforeCutoff(current, earliest)
+		compareWithCutoff(current, current.earliest) >= 0 &&
+		compareWithCutoff(current, earliest) < 0
 	) {
-		return { ...firstAvailableSendTime(earliest, otherSendTimes), earliest };
+		const next =
+			latest && firstAvailableSendTime(earliest, latest, otherSendTimes);
+		return { date: next?.date ?? null, time: next?.time ?? null, earliest };
 	}
 	return { ...current, earliest };
 }
@@ -153,6 +169,7 @@ interface ScheduleDateTimePickerProps {
 	rowNumber: number;
 	value: ScheduleDateTime | null;
 	otherSendTimes: ScheduleDateTime[];
+	creditExpiresAt: string | null | undefined;
 	onChange: (value: ScheduleDateTime) => void;
 }
 
@@ -161,6 +178,7 @@ export function ScheduleDateTimePicker({
 	rowNumber,
 	value,
 	otherSendTimes,
+	creditExpiresAt,
 	onChange,
 }: ScheduleDateTimePickerProps) {
 	const { locale } = useLocale();
@@ -174,26 +192,40 @@ export function ScheduleDateTimePicker({
 	}));
 	const [hintTarget, setHintTarget] = useState<HTMLElement | null>(null);
 	const { date: draftDate, time: draftTime, earliest } = pickerDraft;
+	const latest = useMemo(
+		() => (creditExpiresAt ? lastSendTime(creditExpiresAt) : null),
+		[creditExpiresAt],
+	);
 	const currentMinute = earliest.subtract({ minutes: MIN_LEAD_MINUTES });
 	const currentDate = toCalendarDate(currentMinute);
 	const earliestDate = toCalendarDate(earliest);
 	const earliestTime = toTime(earliest);
-	const minDate = firstAvailableSendTime(earliest, otherSendTimes).date;
+	const firstAvailable =
+		latest && firstAvailableSendTime(earliest, latest, otherSendTimes);
+	const maxDate = latest ? toCalendarDate(latest) : undefined;
 	const minTime =
 		draftDate?.compare(earliestDate) === 0 ? earliestTime : undefined;
-	const isTooEarly = isBeforeCutoff(pickerDraft, earliest);
+	const maxTime =
+		latest && maxDate && draftDate?.compare(maxDate) === 0
+			? toTime(latest)
+			: undefined;
+	const isTooEarly = compareWithCutoff(pickerDraft, earliest) < 0;
+	const isTooLate =
+		latest !== null && compareWithCutoff(pickerDraft, latest) > 0;
 	const takenMinutes = takenMinutesOn(draftDate, otherSendTimes);
 	const draft =
 		draftDate && draftTime ? { date: draftDate, time: draftTime } : null;
 	const isDuplicate =
 		draftTime !== null && takenMinutes.has(minuteOfDay(draftTime));
 	const invalidReason = isTooEarly
-		? isBeforeCutoff(pickerDraft, currentMinute)
+		? compareWithCutoff(pickerDraft, currentMinute) < 0
 			? PAST_TIME_HINT
 			: LEAD_TIME_HINT
-		: isDuplicate
-			? TAKEN_TIME_HINT
-			: undefined;
+		: isTooLate
+			? CREDIT_EXPIRY_HINT
+			: isDuplicate
+				? TAKEN_TIME_HINT
+				: undefined;
 	const hoverHint = hintTarget?.dataset.unavailableReason;
 
 	useDismissOnOutsidePress(isOpen, () => setIsOpen(false), [
@@ -208,14 +240,14 @@ export function ScheduleDateTimePicker({
 		function refresh() {
 			const now = Date.now();
 			setPickerDraft((current) =>
-				refreshDraft(current, earliestSendTime(now), otherSendTimes),
+				refreshDraft(current, earliestSendTime(now), latest, otherSendTimes),
 			);
 			timer = setTimeout(refresh, nextMinute(now) - now);
 		}
 
 		refresh();
 		return () => clearTimeout(timer);
-	}, [isOpen, otherSendTimes]);
+	}, [isOpen, latest, otherSendTimes]);
 
 	function togglePicker() {
 		setHintTarget(null);
@@ -225,21 +257,29 @@ export function ScheduleDateTimePicker({
 		}
 		const currentEarliest = earliestSendTime();
 		const initial =
-			value && !isBeforeCutoff(value, currentEarliest)
+			latest &&
+			(value &&
+			compareWithCutoff(value, currentEarliest) >= 0 &&
+			compareWithCutoff(value, latest) <= 0
 				? value
-				: firstAvailableSendTime(currentEarliest, otherSendTimes);
-		setPickerDraft({ ...initial, earliest: currentEarliest });
+				: firstAvailableSendTime(currentEarliest, latest, otherSendTimes));
+		setPickerDraft({
+			date: initial?.date ?? null,
+			time: initial?.time ?? null,
+			earliest: currentEarliest,
+		});
 		setIsOpen(true);
 	}
 
 	function chooseDate(date: CalendarDate) {
 		const currentEarliest = earliestSendTime();
 		const day = date.compare(toCalendarDate(currentEarliest));
-		if (day < 0) return;
+		if (!latest || !maxDate || day < 0 || date.compare(maxDate) > 0) return;
 
 		const nextTime = nextAvailableTime(
 			draftTime ?? toTime(currentEarliest),
 			day === 0 ? toTime(currentEarliest) : undefined,
+			date.compare(maxDate) === 0 ? toTime(latest) : undefined,
 			takenMinutesOn(date, otherSendTimes),
 		);
 		if (!nextTime) return;
@@ -266,11 +306,11 @@ export function ScheduleDateTimePicker({
 	}
 
 	function applySelection() {
-		if (!draft || isDuplicate) return;
+		if (!draft || !latest || isTooLate || isDuplicate) return;
 		const currentEarliest = earliestSendTime();
-		if (isBeforeCutoff(draft, currentEarliest)) {
+		if (compareWithCutoff(draft, currentEarliest) < 0) {
 			setPickerDraft((current) =>
-				refreshDraft(current, currentEarliest, otherSendTimes),
+				refreshDraft(current, currentEarliest, latest, otherSendTimes),
 			);
 			return;
 		}
@@ -286,6 +326,12 @@ export function ScheduleDateTimePicker({
 				hour12: true,
 			}).format(scheduleInstant(value))
 		: "Select date and time";
+	const noAvailabilityMessage =
+		creditExpiresAt === null
+			? "No active credits."
+			: creditExpiresAt === undefined
+				? "Credit expiry is unavailable."
+				: "No send times are available before credits expire.";
 
 	return (
 		<>
@@ -324,42 +370,52 @@ export function ScheduleDateTimePicker({
 					onPointerLeave={() => setHintTarget(null)}
 					onScrollCapture={() => setHintTarget(null)}
 				>
-					<div className="flex flex-col gap-3 sm:flex-row">
-						<Calendar
-							aria-label="Send date"
-							minValue={minDate}
-							value={draftDate}
-							onChange={chooseDate}
-						>
-							<MonthPanel
-								offset={0}
-								showPrev
-								showNext
-								getDisabledDateReason={(date) =>
-									date.compare(currentDate) < 0
-										? "This date has already passed."
-										: date.compare(earliestDate) < 0
-											? LEAD_TIME_HINT
-											: "This date has no available send times."
+					{firstAvailable ? (
+						<div className="flex flex-col gap-3 sm:flex-row">
+							<Calendar
+								aria-label="Send date"
+								minValue={firstAvailable.date}
+								maxValue={maxDate}
+								value={draftDate}
+								onChange={chooseDate}
+							>
+								<MonthPanel
+									offset={0}
+									showPrev
+									showNext
+									getDisabledDateReason={(date) =>
+										maxDate && date.compare(maxDate) > 0
+											? CREDIT_EXPIRY_HINT
+											: date.compare(currentDate) < 0
+												? "This date has already passed."
+												: date.compare(earliestDate) < 0
+													? LEAD_TIME_HINT
+													: "This date has no available send times."
+									}
+								/>
+							</Calendar>
+							<ScheduleTimeOptions
+								value={draftTime}
+								minimum={minTime}
+								maximum={maxTime}
+								currentTime={
+									draftDate?.compare(currentDate) === 0
+										? toTime(currentMinute)
+										: undefined
+								}
+								leadTimeHint={LEAD_TIME_HINT}
+								takenMinutes={takenMinutes}
+								invalidReason={invalidReason}
+								onChange={(time) =>
+									setPickerDraft((current) => ({ ...current, time }))
 								}
 							/>
-						</Calendar>
-						<ScheduleTimeOptions
-							value={draftTime}
-							minimum={minTime}
-							currentTime={
-								draftDate?.compare(currentDate) === 0
-									? toTime(currentMinute)
-									: undefined
-							}
-							leadTimeHint={LEAD_TIME_HINT}
-							takenMinutes={takenMinutes}
-							invalidReason={invalidReason}
-							onChange={(time) =>
-								setPickerDraft((current) => ({ ...current, time }))
-							}
-						/>
-					</div>
+						</div>
+					) : (
+						<output className="px-2 text-body-2-regular text-text-secondary">
+							{noAvailabilityMessage}
+						</output>
+					)}
 					{isOpen && hoverHint && (
 						<TooltipTrigger isOpen>
 							<Tooltip triggerRef={{ current: hintTarget }} offset={6}>
@@ -372,7 +428,9 @@ export function ScheduleDateTimePicker({
 							Cancel
 						</Button>
 						<Button
-							disabled={!draft || isTooEarly || isDuplicate}
+							disabled={
+								!draft || !firstAvailable || invalidReason !== undefined
+							}
 							onClick={applySelection}
 						>
 							Apply

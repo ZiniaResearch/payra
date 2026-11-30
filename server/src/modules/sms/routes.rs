@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{jobs, recipients, repository, scheduling};
+use super::{credits, jobs, recipients, repository, scheduling};
 use crate::{modules::auth::AccessIdentity, state::AppState};
 
 const MAX_SEND_TIMES: usize = 5;
@@ -66,6 +66,7 @@ impl IntoResponse for ScheduleRejection {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/sms/credits/balance", get(credits::balance))
         .route(
             "/api/sms/jobs",
             get(jobs::list)
@@ -97,9 +98,14 @@ async fn schedule(
     Extension(identity): Extension<AccessIdentity>,
     Json(request): Json<ScheduleRequest>,
 ) -> Result<(StatusCode, Json<ScheduleResponse>), ScheduleRejection> {
-    scheduling::validate_message(&request.message).map_err(ScheduleRejection::Invalid)?;
+    let credits_per_job =
+        scheduling::validate_message(&request.message).map_err(ScheduleRejection::Invalid)?;
     let recipient_ids = parse_recipient_ids(&request.recipient_ids)?;
     validate_send_times(&request.send_times)?;
+    let total_credits = i32::try_from(recipient_ids.len() * request.send_times.len())
+        .ok()
+        .and_then(|job_count| job_count.checked_mul(credits_per_job))
+        .ok_or(ScheduleRejection::Invalid("too_many_sms_jobs"))?;
 
     let mut tx = pool.begin().await?;
     if !repository::lock_active_session(&mut tx, identity, repository::AccountLock::KeyShare)
@@ -108,6 +114,8 @@ async fn schedule(
         return Err(ScheduleRejection::InactiveSession);
     }
 
+    let account_id = identity.account_id();
+    let balance = repository::lock_active_credit_balance(&mut tx, account_id).await?;
     // Check after any lock wait so the minute-based cutoff is still current.
     let now = Utc::now();
     if request
@@ -117,13 +125,27 @@ async fn schedule(
     {
         return Err(ScheduleRejection::Invalid("send_time_too_soon"));
     }
+    let balance = balance.ok_or(ScheduleRejection::Invalid("sms_credit_balance_inactive"))?;
+    scheduling::validate_credits(
+        balance.available_credits,
+        balance.expires_at,
+        total_credits,
+        &request.send_times,
+        now,
+    )
+    .map_err(ScheduleRejection::Invalid)?;
 
-    let job_ids = repository::insert_jobs(
+    let job_ids = repository::insert_jobs_with_reservation(
         &mut tx,
-        identity.account_id(),
+        account_id,
         &recipient_ids,
         &request.message,
         &request.send_times,
+        repository::CreditReservation {
+            balance_id: balance.id,
+            credits_per_job,
+            total_credits,
+        },
     )
     .await?;
     if job_ids.is_empty() {

@@ -32,8 +32,10 @@ function getAddTimeBlockReason(rows: readonly ScheduleSendTimeRow[]) {
 export function ScheduleSendTimes({
 	sendTimes,
 	setSendTimes,
+	creditExpiresAt,
 }: {
 	readonly sendTimes: readonly ScheduleSendTimeRow[];
+	readonly creditExpiresAt: string | null | undefined;
 	readonly setSendTimes: Dispatch<
 		SetStateAction<readonly ScheduleSendTimeRow[]>
 	>;
@@ -92,6 +94,7 @@ export function ScheduleSendTimes({
 					<ScheduleDateTimePicker
 						rowNumber={index + 1}
 						value={value}
+						creditExpiresAt={creditExpiresAt}
 						otherSendTimes={sendTimes.flatMap((row) =>
 							row.id !== id && row.value ? [row.value] : [],
 						)}
