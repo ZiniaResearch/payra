@@ -176,7 +176,7 @@ function NavItem({
 	);
 }
 
-/** A primary navigation row. Rows without an `href` are decoration only. */
+/** A primary navigation row. Embedded workspaces may navigate by key. */
 export interface DashboardNavItem {
 	key: string;
 	label: string;
@@ -285,6 +285,9 @@ function NavRows({
 				icon={item.icon}
 				label={item.label}
 				href={item.href}
+				onClick={
+					!item.href && onNavigate ? () => onNavigate(item.key) : undefined
+				}
 				onNavigate={onNavigate}
 				isSelected={isSelected}
 				collapsed={collapsed}
@@ -347,6 +350,7 @@ export function DashboardSidebar({
 	const [suppressUserHover, setSuppressUserHover] = useState(false);
 	const [searchActive, setSearchActive] = useState(false);
 	const [query, setQuery] = useState("");
+	const sidebarRef = useRef<HTMLElement>(null);
 	const searchTriggerRef = useRef<HTMLButtonElement>(null);
 	const searchFieldRef = useRef<HTMLDivElement>(null);
 	const searchInputRef = useRef<HTMLInputElement>(null);
@@ -399,9 +403,12 @@ export function DashboardSidebar({
 
 	useEffect(() => {
 		const onShortcut = (event: KeyboardEvent) => {
+			const sidebar = sidebarRef.current;
 			if (
 				event.key.toLocaleLowerCase() === "k" &&
-				(event.metaKey || event.ctrlKey)
+				(event.metaKey || event.ctrlKey) &&
+				sidebar?.getClientRects().length &&
+				!sidebar.closest("[inert]")
 			) {
 				event.preventDefault();
 				activateSearch();
@@ -414,6 +421,7 @@ export function DashboardSidebar({
 
 	return localize(
 		<aside
+			ref={sidebarRef}
 			aria-label="Application sidebar"
 			className={cx(
 				"flex h-full shrink-0 flex-col justify-between overflow-hidden",

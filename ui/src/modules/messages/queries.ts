@@ -6,13 +6,17 @@ import {
 	SMS_JOBS_PATH,
 } from "./message-job-list";
 import { parseSavedRecipient, RECIPIENTS_PATH } from "./recipient";
+import type { SmsRequest } from "./sms-request";
 
 /** Caches the saved contacts independently of other scheduling data. */
-export function savedRecipientsQueryOptions(sessionId: string) {
+export function savedRecipientsQueryOptions(
+	sessionId: string,
+	request: SmsRequest = authenticatedRequest,
+) {
 	return queryOptions({
 		queryKey: ["sms", "recipients", sessionId],
 		queryFn: async ({ signal }) => {
-			const recipients = await authenticatedRequest<unknown>({
+			const recipients = await request({
 				method: "GET",
 				url: RECIPIENTS_PATH,
 				signal,
@@ -35,6 +39,7 @@ export function messageJobsQueryKey(sessionId: string) {
 export function messageJobsQueryOptions(
 	sessionId: string,
 	{ page, filters, sort }: MessageJobsView,
+	request: SmsRequest = authenticatedRequest,
 ) {
 	const sortColumn =
 		sort?.column === "recipient" ? "recipient" : "scheduled_at";
@@ -50,7 +55,7 @@ export function messageJobsQueryOptions(
 	return queryOptions({
 		queryKey: [...messageJobsQueryKey(sessionId), params] as const,
 		queryFn: async ({ signal }) => {
-			const response = await authenticatedRequest<unknown>({
+			const response = await request({
 				method: "GET",
 				url: SMS_JOBS_PATH,
 				params,

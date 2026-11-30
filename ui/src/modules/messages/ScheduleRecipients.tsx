@@ -193,6 +193,7 @@ interface ScheduleRecipientsProps {
 		SetStateAction<ReadonlySet<RecipientId>>
 	>;
 	readonly suggestedQuery?: string;
+	readonly pageSize?: number;
 }
 
 type RecipientEditor =
@@ -211,6 +212,7 @@ export function ScheduleRecipients({
 	selectedRecipients,
 	setSelectedRecipients,
 	suggestedQuery,
+	pageSize = RECIPIENTS_PER_PAGE,
 }: ScheduleRecipientsProps) {
 	const saveRecipient = useSaveRecipient(sessionId);
 	const updateRecipient = useUpdateRecipient(sessionId);
@@ -303,14 +305,11 @@ export function ScheduleRecipients({
 	const showContactLimit =
 		isAtContactLimit && newPhone !== undefined && !editor;
 	const totalPages = Math.ceil(
-		(matches.length + (addPhone ? 1 : 0)) / RECIPIENTS_PER_PAGE,
+		(matches.length + (addPhone ? 1 : 0)) / pageSize,
 	);
 	const page = Math.min(requestedPage, Math.max(totalPages, 1));
-	const pageStart = (page - 1) * RECIPIENTS_PER_PAGE;
-	const pageRecipients = matches.slice(
-		pageStart,
-		pageStart + RECIPIENTS_PER_PAGE,
-	);
+	const pageStart = (page - 1) * pageSize;
+	const pageRecipients = matches.slice(pageStart, pageStart + pageSize);
 
 	function changeQuery(value: string) {
 		setQuery(value);
@@ -542,7 +541,7 @@ export function ScheduleRecipients({
 				onSelectionChange={changeSelection}
 				className="grid gap-1 rounded-xl border border-border-button-default bg-background-primary-default p-1 outline-none"
 				style={{
-					gridTemplateRows: `repeat(${RECIPIENTS_PER_PAGE}, minmax(calc(var(--spacing) * 13), max-content))`,
+					gridTemplateRows: `repeat(${pageSize}, minmax(calc(var(--spacing) * 13), max-content))`,
 				}}
 				renderEmptyState={() =>
 					showContactLimit ? (

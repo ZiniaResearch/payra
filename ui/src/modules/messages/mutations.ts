@@ -10,7 +10,7 @@ import {
 	SessionRecoveredError,
 } from "@/modules/auth/refresh";
 import { creditBalanceQueryOptions } from "@/modules/billing/queries";
-import { authenticatedRequest, readApiErrorCode } from "@/shared/api/request";
+import { readApiErrorCode } from "@/shared/api/request";
 import { SMS_JOBS_PATH } from "./message-job-list";
 import { messageJobsQueryKey, savedRecipientsQueryOptions } from "./queries";
 import {
@@ -27,6 +27,7 @@ import {
 	saveSchedule,
 } from "./schedule-api";
 import { SMS_PART_LIMIT_MESSAGE } from "./sms-parts";
+import { type SmsRequest, useSmsRequest } from "./sms-request";
 
 const RECIPIENT_LIMIT_ERROR = "sms_recipient_limit_reached";
 
@@ -64,12 +65,13 @@ function upsertSavedRecipient(
 }
 
 async function writeRecipient(
+	request: SmsRequest,
 	method: "POST" | "PATCH",
 	url: string,
 	data: Partial<RecipientFields>,
 ) {
 	return parseSavedRecipient(
-		await authenticatedRequest<unknown>({
+		await request({
 			method,
 			url,
 			headers: { "X-Requested-With": "XmlHttpRequest" },
@@ -80,6 +82,7 @@ async function writeRecipient(
 
 /** Saves a new recipient and adds the server response to the session's list. */
 export function useSaveRecipient(sessionId: string) {
+	const request = useSmsRequest();
 	const updateCache = useUpdateRecipientsCache(sessionId);
 	const queryClient = useQueryClient();
 	const { queryKey } = savedRecipientsQueryOptions(sessionId);
@@ -87,7 +90,7 @@ export function useSaveRecipient(sessionId: string) {
 		networkMode: "always",
 		gcTime: 0,
 		mutationFn: (data: RecipientFields) =>
-			writeRecipient("POST", RECIPIENTS_PATH, data),
+			writeRecipient(request, "POST", RECIPIENTS_PATH, data),
 		onSuccess: (saved) =>
 			updateCache((current) => upsertSavedRecipient(current, saved)),
 		onError: (error) => {
@@ -108,6 +111,7 @@ export function savedRecipientChangeKey(sessionId: string) {
 
 /** Updates a saved recipient and refreshes its cached details by ID. */
 export function useUpdateRecipient(sessionId: string) {
+	const request = useSmsRequest();
 	const updateCache = useUpdateRecipientsCache(sessionId);
 	return useMutation({
 		mutationKey: [...savedRecipientChangeKey(sessionId), "update"],
@@ -115,7 +119,7 @@ export function useUpdateRecipient(sessionId: string) {
 		retry: false,
 		gcTime: 0,
 		mutationFn: ({ id, changes }: UpdateRecipientInput) =>
-			writeRecipient("PATCH", `${RECIPIENTS_PATH}/${id}`, changes),
+			writeRecipient(request, "PATCH", `${RECIPIENTS_PATH}/${id}`, changes),
 		onSuccess: (saved) =>
 			updateCache((current) => upsertSavedRecipient(current, saved)),
 	});
@@ -126,6 +130,7 @@ export function useDeleteRecipient(
 	sessionId: string,
 	onDeleted: (id: RecipientId) => void,
 ) {
+	const request = useSmsRequest();
 	const updateCache = useUpdateRecipientsCache(sessionId);
 	return useMutation({
 		mutationKey: [...savedRecipientChangeKey(sessionId), "delete"],
@@ -134,7 +139,7 @@ export function useDeleteRecipient(
 		gcTime: 0,
 		mutationFn: async (id: RecipientId) => {
 			try {
-				await authenticatedRequest<void>({
+				await request({
 					method: "DELETE",
 					url: `${RECIPIENTS_PATH}/${id}`,
 					headers: { "X-Requested-With": "XmlHttpRequest" },
@@ -217,9 +222,9 @@ function useMessageJobMutation<TInput, TData>(
 	});
 }
 
-async function deleteMessageJob(jobId: string) {
+async function deleteMessageJob(request: SmsRequest, jobId: string) {
 	try {
-		await authenticatedRequest<void>({
+		await request({
 			method: "DELETE",
 			url: `${SMS_JOBS_PATH}/${encodeURIComponent(jobId)}`,
 			headers: { "X-Requested-With": "XmlHttpRequest" },
@@ -245,13 +250,19 @@ function isMessageJobSendingError(error: unknown) {
 
 /** Deletes one job using the existing history write and cache refresh. */
 export function useDeleteMessageJob(sessionId: string) {
-	return useMessageJobMutation(sessionId, deleteMessageJob);
+	const request = useSmsRequest();
+	return useMessageJobMutation(sessionId, (jobId: string) =>
+		deleteMessageJob(request, jobId),
+	);
 }
 
 /** Removes the selected jobs independently, then refreshes history once. */
 export function useDeleteMessageJobs(sessionId: string) {
+	const request = useSmsRequest();
 	return useMessageJobMutation(sessionId, async (jobIds: readonly string[]) => {
-		const results = await Promise.allSettled(jobIds.map(deleteMessageJob));
+		const results = await Promise.allSettled(
+			jobIds.map((jobId) => deleteMessageJob(request, jobId)),
+		);
 		const failures = results.filter((result) => result.status === "rejected");
 		const sending = failures.filter(({ reason }) =>
 			isMessageJobSendingError(reason),
@@ -280,6 +291,7 @@ export function messageJobDeleteError(error: unknown): string {
 
 /** Updates only the edited fields of a queued job. */
 export function useEditMessageJob(sessionId: string) {
+	const request = useSmsRequest();
 	return useMessageJobMutation(
 		sessionId,
 		({
@@ -291,7 +303,7 @@ export function useEditMessageJob(sessionId: string) {
 			message?: string;
 			sendAt?: string;
 		}) =>
-			authenticatedRequest<void>({
+			request({
 				method: "PATCH",
 				url: `${SMS_JOBS_PATH}/${encodeURIComponent(jobId)}`,
 				headers: { "X-Requested-With": "XmlHttpRequest" },
@@ -342,6 +354,7 @@ export function messageJobEditFeedback(error: unknown) {
 
 /** Saves a schedule once and exposes the request state to the composer. */
 export function useScheduleSms(sessionId: string) {
+	const request = useSmsRequest();
 	const queryClient = useQueryClient();
 	const { queryKey: balanceKey } = creditBalanceQueryOptions(sessionId);
 	return useMutation({
@@ -349,7 +362,7 @@ export function useScheduleSms(sessionId: string) {
 		retry: false,
 		gcTime: 0,
 		mutationFn: async (input: ScheduleInput) => {
-			const result = await saveSchedule(input);
+			const result = await saveSchedule(input, request);
 			if (result._tag === "error") throw result.error;
 		},
 		onSettled: (_, error) => {

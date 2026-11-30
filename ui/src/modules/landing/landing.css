@@ -1,0 +1,71 @@
+.landing-atmosphere {
+	background:
+		radial-gradient(
+			ellipse at 76% 3%,
+			color-mix(in srgb, var(--color-accent-500) 26%, transparent),
+			transparent 49%
+		),
+		radial-gradient(
+			ellipse at 18% -5%,
+			color-mix(in srgb, var(--color-chart-9) 20%, transparent),
+			transparent 50%
+		);
+	mask-image: linear-gradient(black, black 30%, transparent 94%);
+}
+
+.landing-atmosphere::after {
+	position: absolute;
+	inset: 0;
+	content: "";
+	background: linear-gradient(
+		127deg,
+		transparent 45%,
+		color-mix(in srgb, var(--color-accent-500) 11%, transparent) 51%,
+		color-mix(in srgb, var(--color-chart-9) 16%, transparent) 54%,
+		transparent 64%
+	);
+	mask-image: linear-gradient(black, transparent 72%);
+}
+
+.landing-glass {
+	background-color: color-mix(
+		in srgb,
+		var(--color-background-full) 63%,
+		transparent
+	);
+	backdrop-filter: blur(16px) saturate(150%);
+	box-shadow: var(--shadow-card);
+}
+
+.landing-nav-control {
+	--lg-rim-width: 1px;
+	--lg-rim-o: 0.46;
+	background-color: color-mix(
+		in srgb,
+		var(--color-background-full) 48%,
+		transparent
+	);
+}
+
+a.landing-nav-control:hover {
+	background-color: color-mix(
+		in srgb,
+		var(--color-background-full) 76%,
+		transparent
+	);
+}
+
+.landing-preview-workspace a[role="button"]:not([aria-disabled="true"]),
+.landing-preview-workspace button:not(:disabled):not([aria-disabled="true"]) {
+	cursor: pointer;
+}
+
+.landing-preview-workspace .group\/drawer,
+.landing-preview-workspace .group\/modal {
+	position: absolute;
+	inset: 0;
+	z-index: 30;
+	height: 100%;
+	overflow: hidden;
+	border-radius: 0 0 var(--radius-3xl) var(--radius-3xl);
+}
