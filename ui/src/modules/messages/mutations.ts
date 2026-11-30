@@ -1,5 +1,10 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+	type QueryClient,
+	useMutation,
+	useQueryClient,
+} from "@tanstack/react-query";
 import { isAxiosError } from "axios";
+import { analyticsQueryKey } from "@/modules/analytics/queries";
 import {
 	AuthenticationRequiredError,
 	SessionRecoveredError,
@@ -186,6 +191,13 @@ export function recipientErrorMessage(
 	return `Could not ${action} the recipient. Try again.`;
 }
 
+function invalidateJobViews(queryClient: QueryClient, sessionId: string) {
+	return Promise.all([
+		queryClient.invalidateQueries({ queryKey: messageJobsQueryKey(sessionId) }),
+		queryClient.invalidateQueries({ queryKey: analyticsQueryKey(sessionId) }),
+	]);
+}
+
 function useMessageJobMutation<TInput, TData>(
 	sessionId: string,
 	mutationFn: (input: TInput) => Promise<TData>,
@@ -199,9 +211,7 @@ function useMessageJobMutation<TInput, TData>(
 		mutationFn,
 		onSettled: () =>
 			Promise.all([
-				queryClient.invalidateQueries({
-					queryKey: messageJobsQueryKey(sessionId),
-				}),
+				invalidateJobViews(queryClient, sessionId),
 				queryClient.invalidateQueries({ queryKey: balanceKey, exact: true }),
 			]),
 	});
@@ -347,9 +357,7 @@ export function useScheduleSms(sessionId: string) {
 				error instanceof ScheduleSaveError ? error.outcome : undefined;
 			const mayHaveScheduled = !error || outcome === "unconfirmed";
 			if (mayHaveScheduled) {
-				void queryClient.invalidateQueries({
-					queryKey: messageJobsQueryKey(sessionId),
-				});
+				void invalidateJobViews(queryClient, sessionId);
 			}
 			if (mayHaveScheduled || outcome === "credit_rejected") {
 				return queryClient.invalidateQueries({
