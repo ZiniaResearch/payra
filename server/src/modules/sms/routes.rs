@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{credits, jobs, recipients, repository, scheduling};
+use super::{analytics, credits, jobs, recipients, repository, scheduling};
 use crate::{modules::auth::AccessIdentity, state::AppState};
 
 const MAX_SEND_TIMES: usize = 5;
@@ -66,6 +66,7 @@ impl IntoResponse for ScheduleRejection {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/sms/analytics", get(analytics::summary))
         .route("/api/sms/credits/balance", get(credits::balance))
         .route(
             "/api/sms/jobs",
