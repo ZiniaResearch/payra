@@ -23,7 +23,21 @@ export function SidebarCreditBalance({ sessionId }: { sessionId: string }) {
 		: data
 			? "No active balance"
 			: requestStatus;
+	return (
+		<SidebarCreditSummary label={label} detail={detail} expiresAt={expires} />
+	);
+}
 
+/** Displays the sidebar credit balance without reading account data. */
+export function SidebarCreditSummary({
+	label,
+	detail,
+	expiresAt,
+}: {
+	label: string;
+	detail: string;
+	expiresAt?: string | null;
+}) {
 	return (
 		<div
 			title={`${label} · ${detail}`}
@@ -36,7 +50,7 @@ export function SidebarCreditBalance({ sessionId }: { sessionId: string }) {
 				</p>
 			</div>
 			<p className="text-caption-1-regular text-text-secondary group-data-[collapsed]/sidebar-footer:sr-only">
-				{expires ? <time dateTime={expires}>{detail}</time> : detail}
+				{expiresAt ? <time dateTime={expiresAt}>{detail}</time> : detail}
 			</p>
 		</div>
 	);
