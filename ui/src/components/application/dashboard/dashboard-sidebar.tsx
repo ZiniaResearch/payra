@@ -311,6 +311,7 @@ export function DashboardSidebar({
 	className,
 	renderUserMenu,
 	renderTeamMenu,
+	beforeThemeToggle,
 	onNavigate,
 }: {
 	/** Rendered inside the mobile drawer: always expanded, close button instead of collapse. */
@@ -337,6 +338,8 @@ export function DashboardSidebar({
 	renderTeamMenu?: (
 		props: ComponentProps<typeof DashboardTeamMenu>,
 	) => ReactNode;
+	/** Content to display above the theme control. */
+	beforeThemeToggle?: ReactNode;
 	onNavigate?: (href: string) => void;
 } = {}) {
 	const localize = useTemplateCopy();
@@ -658,7 +661,11 @@ export function DashboardSidebar({
 				</div>
 			</div>
 
-			<div className="flex w-full shrink-0 flex-col gap-3">
+			<div
+				data-collapsed={collapsed ? "" : undefined}
+				className="group/sidebar-footer flex w-full shrink-0 flex-col gap-3"
+			>
+				{beforeThemeToggle}
 				{showThemeToggle &&
 					(collapsed ? (
 						<ThemeToggle collapsed />

@@ -350,6 +350,7 @@
 	--color-status-lime-text: var(--color-lime-800);
 	--color-status-yellow-background: var(--color-yellow-200);
 	--color-status-yellow-text: var(--color-yellow-800);
+	--color-credit-icon: var(--color-yellow-600);
 	--color-status-rose-background: var(--color-rose-200);
 	--color-status-rose-text: var(--color-rose-800);
 	--color-status-cyan-background: var(--color-cyan-200);
@@ -741,6 +742,7 @@
 		transparent
 	);
 	--color-status-yellow-text: var(--color-yellow-500);
+	--color-credit-icon: var(--color-yellow-500);
 	--color-status-rose-background: color-mix(
 		in srgb,
 		var(--color-rose-950) 60%,
@@ -1051,6 +1053,7 @@
 	--color-status-lime-text: var(--color-status-lime-text);
 	--color-status-yellow-background: var(--color-status-yellow-background);
 	--color-status-yellow-text: var(--color-status-yellow-text);
+	--color-credit-icon: var(--color-credit-icon);
 	--color-status-rose-background: var(--color-status-rose-background);
 	--color-status-rose-text: var(--color-status-rose-text);
 	--color-status-cyan-background: var(--color-status-cyan-background);

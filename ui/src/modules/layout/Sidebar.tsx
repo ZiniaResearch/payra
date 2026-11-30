@@ -8,6 +8,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { DashboardSidebar } from "@/components/application/dashboard/dashboard-sidebar";
 import { DashboardUserMenu } from "@/components/application/dashboard/dashboard-user-menu";
 import { AccountMenu } from "@/modules/auth/AccountMenu";
+import { SidebarCreditBalance } from "@/modules/billing/SidebarCreditBalance";
 
 const navigation = [
 	{
@@ -36,7 +37,8 @@ const navigation = [
 	},
 ];
 
-export function Sidebar() {
+/** Renders the navigation and account controls for a signed-in session. */
+export function Sidebar({ sessionId }: { sessionId: string | undefined }) {
 	const navigate = useNavigate();
 	const pathname = useRouterState({
 		select: (state) => state.location.pathname.replace(/\/$/, ""),
@@ -56,6 +58,9 @@ export function Sidebar() {
 				</DashboardUserMenu>
 			)}
 			renderTeamMenu={(props) => <AccountMenu {...props} />}
+			beforeThemeToggle={
+				sessionId && <SidebarCreditBalance sessionId={sessionId} />
+			}
 		/>
 	);
 }
