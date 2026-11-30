@@ -4,6 +4,7 @@ import {
 	AuthenticationRequiredError,
 	SessionRecoveredError,
 } from "@/modules/auth/refresh";
+import { creditBalanceQueryOptions } from "@/modules/billing/queries";
 import { authenticatedRequest, readApiErrorCode } from "@/shared/api/request";
 import { SMS_JOBS_PATH } from "./message-job-list";
 import { messageJobsQueryKey, savedRecipientsQueryOptions } from "./queries";
@@ -15,7 +16,12 @@ import {
 	SAVED_RECIPIENT_LIMIT_MESSAGE,
 	type SavedRecipient,
 } from "./recipient";
-import { type ScheduleInput, saveSchedule } from "./schedule-api";
+import {
+	type ScheduleInput,
+	ScheduleSaveError,
+	saveSchedule,
+} from "./schedule-api";
+import { SMS_PART_LIMIT_MESSAGE } from "./sms-parts";
 
 const RECIPIENT_LIMIT_ERROR = "sms_recipient_limit_reached";
 
@@ -306,7 +312,7 @@ export function messageJobEditFeedback(error: unknown) {
 		case "send_time_too_soon":
 			return { message: "Choose a send time at least 10 minutes ahead." };
 		case "message_too_long":
-			return { message: "Shorten your message to 5 SMS parts or fewer." };
+			return { message: SMS_PART_LIMIT_MESSAGE };
 		case "invalid_message":
 			return { message: "Enter a valid SMS message." };
 		default:
@@ -317,6 +323,7 @@ export function messageJobEditFeedback(error: unknown) {
 /** Saves a schedule once and exposes the request state to the composer. */
 export function useScheduleSms(sessionId: string) {
 	const queryClient = useQueryClient();
+	const { queryKey: balanceKey } = creditBalanceQueryOptions(sessionId);
 	return useMutation({
 		networkMode: "always",
 		retry: false,
@@ -325,10 +332,21 @@ export function useScheduleSms(sessionId: string) {
 			const result = await saveSchedule(input);
 			if (result._tag === "error") throw result.error;
 		},
-		onSuccess: () => {
-			void queryClient.invalidateQueries({
-				queryKey: messageJobsQueryKey(sessionId),
-			});
+		onSettled: (_, error) => {
+			const outcome =
+				error instanceof ScheduleSaveError ? error.outcome : undefined;
+			const mayHaveScheduled = !error || outcome === "unconfirmed";
+			if (mayHaveScheduled) {
+				void queryClient.invalidateQueries({
+					queryKey: messageJobsQueryKey(sessionId),
+				});
+			}
+			if (mayHaveScheduled || outcome === "credit_rejected") {
+				return queryClient.invalidateQueries({
+					queryKey: balanceKey,
+					exact: true,
+				});
+			}
 		},
 	});
 }
