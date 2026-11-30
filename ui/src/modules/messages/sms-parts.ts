@@ -7,9 +7,11 @@ export const SMS_PART_LIMIT_MESSAGE = `Shorten your message to ${MAX_SMS_PARTS} 
 const GSM_BASIC = /[ -?A-Za-z@_\r\n£¥èéùìòÇØøÅåΔΦΓΛΩΠΨΣΘΞÆæßÉ¤¡ÄÖÑÜ§¿äöñüà]/u;
 const GSM_EXTENDED = new Set("\f^{}\\[]~|€");
 
-/** Applies the server's blank-message and null-character rules to a draft. */
-export function hasSmsContent(message: string): boolean {
-	return /\P{White_Space}/u.test(message) && !message.includes("\0");
+/** Counts billable SMS parts, with zero for blank or invalid drafts. */
+export function countDraftSmsParts(message: string): number {
+	return /\P{White_Space}/u.test(message) && !message.includes("\0")
+		? countSmsParts(message)
+		: 0;
 }
 
 /** Counts SMS parts using the same encoding rules as the Rust scheduler. */

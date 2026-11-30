@@ -25,7 +25,7 @@ import {
 	ScheduleSendTimes,
 } from "./ScheduleSendTimes";
 import { ScheduleSaveError } from "./schedule-api";
-import { countSmsParts, hasSmsContent, MAX_SMS_PARTS } from "./sms-parts";
+import { countDraftSmsParts, countSmsParts, MAX_SMS_PARTS } from "./sms-parts";
 
 const protectedRoute = getRouteApi("/_protected");
 const INITIAL_SEND_TIMES: readonly ScheduleSendTimeRow[] = [
@@ -97,7 +97,7 @@ function ScheduleMessageForm({
 			sendTimes.flatMap(({ value }) => (value ? [scheduleInstant(value)] : [])),
 		[sendTimes],
 	);
-	const smsParts = hasSmsContent(message) ? countSmsParts(message) : 0;
+	const smsParts = countDraftSmsParts(message);
 	const totalCredits = smsParts * recipientIds.size * appliedTimes.length;
 	const creditBalance = balance.isError ? undefined : balance.data;
 	const availableCredits = creditBalance?.availableCredits;
