@@ -6,9 +6,10 @@ use sqlx::PgPool;
 use super::repository;
 use crate::modules::auth::AccessIdentity;
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct CreditBalanceResponse {
     available_credits: i32,
+    reserved_credits: i32,
     expires_at: Option<DateTime<Utc>>,
 }
 
@@ -25,11 +26,13 @@ pub(super) async fn balance(
                 Json(serde_json::json!({ "error": "sms_credit_balance_unavailable" })),
             )
         })?;
-    let (available_credits, expires_at) =
-        balance.map_or((0, None), |(_, credits, expiry)| (credits, Some(expiry)));
-
-    Ok(Json(CreditBalanceResponse {
-        available_credits,
-        expires_at,
-    }))
+    Ok(Json(
+        balance
+            .map(|balance| CreditBalanceResponse {
+                available_credits: balance.available_credits,
+                reserved_credits: balance.reserved_credits,
+                expires_at: Some(balance.expires_at),
+            })
+            .unwrap_or_default(),
+    ))
 }

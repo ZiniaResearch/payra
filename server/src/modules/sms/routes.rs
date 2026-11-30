@@ -125,19 +125,15 @@ async fn schedule(
     {
         return Err(ScheduleRejection::Invalid("send_time_too_soon"));
     }
-    let Some((balance_id, available_credits, expires_at)) =
-        balance.filter(|(_, _, expiry)| *expiry > now)
-    else {
-        return Err(ScheduleRejection::Invalid("sms_credit_balance_inactive"));
-    };
-    if request.send_times.iter().any(|&time| time >= expires_at) {
-        return Err(ScheduleRejection::Invalid(
-            "send_time_outside_credit_validity",
-        ));
-    }
-    if available_credits < total_credits {
-        return Err(ScheduleRejection::Invalid("insufficient_sms_credits"));
-    }
+    let balance = balance.ok_or(ScheduleRejection::Invalid("sms_credit_balance_inactive"))?;
+    scheduling::validate_credits(
+        balance.available_credits,
+        balance.expires_at,
+        total_credits,
+        &request.send_times,
+        now,
+    )
+    .map_err(ScheduleRejection::Invalid)?;
 
     let job_ids = repository::insert_jobs_with_reservation(
         &mut tx,
@@ -146,7 +142,7 @@ async fn schedule(
         &request.message,
         &request.send_times,
         repository::CreditReservation {
-            balance_id,
+            balance_id: balance.id,
             credits_per_job,
             total_credits,
         },

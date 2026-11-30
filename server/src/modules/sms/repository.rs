@@ -11,13 +11,30 @@ use crate::modules::auth::AccessIdentity;
 const SMS_GATEWAY_LOCK: i64 = i64::from_be_bytes(*b"smsclaim");
 const MAX_SAVED_RECIPIENTS: i64 = 30;
 const SEND_WINDOW_HOURS: i32 = 6;
-const ACTIVE_CREDIT_BALANCE_QUERY: &str = "SELECT id, available_credits, expires_at
+const ACTIVE_CREDIT_BALANCE_QUERY: &str =
+    "SELECT id, available_credits, reserved_credits, expires_at
     FROM sms_credit_balances
     WHERE account_id = $1 AND expires_at > statement_timestamp()
     ORDER BY created_at DESC, id DESC
     LIMIT 1";
 
-type ActiveCreditBalance = (Uuid, i32, DateTime<Utc>);
+pub(super) struct CreditBalance {
+    pub(super) id: Uuid,
+    pub(super) available_credits: i32,
+    pub(super) reserved_credits: i32,
+    pub(super) expires_at: DateTime<Utc>,
+}
+
+impl FromRow<'_, PgRow> for CreditBalance {
+    fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            available_credits: row.try_get("available_credits")?,
+            reserved_credits: row.try_get("reserved_credits")?,
+            expires_at: row.try_get("expires_at")?,
+        })
+    }
+}
 
 /// Amount to reserve for one batch and the amount attached to each job.
 pub(super) struct CreditReservation {
@@ -107,7 +124,7 @@ pub(super) async fn lock_active_session(
 pub(super) async fn find_active_credit_balance(
     pool: &PgPool,
     account_id: Uuid,
-) -> Result<Option<ActiveCreditBalance>, sqlx::Error> {
+) -> Result<Option<CreditBalance>, sqlx::Error> {
     sqlx::query_as(ACTIVE_CREDIT_BALANCE_QUERY)
         .bind(account_id)
         .fetch_optional(pool)
@@ -118,7 +135,7 @@ pub(super) async fn find_active_credit_balance(
 pub(super) async fn lock_active_credit_balance(
     connection: &mut PgConnection,
     account_id: Uuid,
-) -> Result<Option<ActiveCreditBalance>, sqlx::Error> {
+) -> Result<Option<CreditBalance>, sqlx::Error> {
     let mut query = QueryBuilder::<Postgres>::new(ACTIVE_CREDIT_BALANCE_QUERY);
     query.push(" FOR NO KEY UPDATE");
     query
@@ -126,6 +143,46 @@ pub(super) async fn lock_active_credit_balance(
         .bind(account_id)
         .fetch_optional(connection)
         .await
+}
+
+pub(super) async fn lock_job_credit_balance(
+    connection: &mut PgConnection,
+    balance_id: Uuid,
+) -> Result<Option<CreditBalance>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, available_credits, reserved_credits, expires_at FROM sms_credit_balances
+         WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(balance_id)
+    .fetch_optional(connection)
+    .await
+}
+
+/// A positive delta reserves credits. A negative delta releases them.
+pub(super) async fn adjust_reserved_credits(
+    connection: &mut PgConnection,
+    balance_id: Option<Uuid>,
+    delta: i32,
+    return_to_available: bool,
+) -> Result<(), sqlx::Error> {
+    let Some(balance_id) = balance_id.filter(|_| delta != 0) else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE sms_credit_balances
+         SET reserved_credits = reserved_credits + $2,
+             available_credits = available_credits - CASE
+                 WHEN $2 > 0 OR ($3 AND expires_at > clock_timestamp()) THEN $2
+                 ELSE 0
+             END
+         WHERE id = $1",
+    )
+    .bind(balance_id)
+    .bind(delta)
+    .bind(return_to_available)
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 /// Inserts the complete batch and records its credits against the locked balance.
@@ -270,45 +327,65 @@ pub(super) async fn list_jobs(
     Ok((total, jobs))
 }
 
+pub(super) struct EditableJob {
+    pub(super) queued: bool,
+    pub(super) send_at: DateTime<Utc>,
+    pub(super) send_by: DateTime<Utc>,
+    pub(super) credit_balance_id: Option<Uuid>,
+    pub(super) credits_reserved: i32,
+}
+
 pub(super) async fn lock_job_for_edit(
     connection: &mut PgConnection,
     account_id: Uuid,
     job_id: Uuid,
-) -> Result<Option<(bool, DateTime<Utc>, DateTime<Utc>)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT status = 'queued', send_at, send_by
+) -> Result<Option<EditableJob>, sqlx::Error> {
+    let job = sqlx::query_as(
+        "SELECT status = 'queued', send_at, send_by, credit_balance_id, credits_reserved
          FROM sms_jobs WHERE account_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(account_id)
     .bind(job_id)
     .fetch_optional(connection)
-    .await
+    .await?;
+    Ok(job.map(
+        |(queued, send_at, send_by, credit_balance_id, credits_reserved)| EditableJob {
+            queued,
+            send_at,
+            send_by,
+            credit_balance_id,
+            credits_reserved,
+        },
+    ))
 }
 
-/// Applies changes to the owned job locked by the caller.
+/// Applies the edit if the locked job's send window is still open.
 pub(super) async fn update_job(
     connection: &mut PgConnection,
     account_id: Uuid,
     job_id: Uuid,
     message: Option<&str>,
     send_at: Option<DateTime<Utc>>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    reservation_delta: i32,
+) -> Result<bool, sqlx::Error> {
+    let updated = sqlx::query(
         "UPDATE sms_jobs
          SET message_text = COALESCE($3, message_text),
              send_at = COALESCE($4, send_at),
              next_attempt_at = COALESCE($4, next_attempt_at),
-             send_by = COALESCE($4::timestamptz + make_interval(hours => $5), send_by)
-         WHERE account_id = $1 AND id = $2",
+             send_by = COALESCE($4::timestamptz + make_interval(hours => $5), send_by),
+             credits_reserved = credits_reserved + $6
+         WHERE account_id = $1 AND id = $2 AND send_by > statement_timestamp()",
     )
     .bind(account_id)
     .bind(job_id)
     .bind(message)
     .bind(send_at)
     .bind(SEND_WINDOW_HOURS)
+    .bind(reservation_delta)
     .execute(connection)
     .await?;
-    Ok(())
+    Ok(updated.rows_affected() != 0)
 }
 
 pub(super) enum DeleteJob {
@@ -324,7 +401,7 @@ pub(super) async fn delete_job(
     job_id: Uuid,
 ) -> Result<DeleteJob, sqlx::Error> {
     // Read the same locked status for deletion and conflict reporting.
-    let (found, was_queued): (bool, Option<bool>) = sqlx::query_as(
+    let (found, was_queued, balance_id, held, refund): (bool, Option<bool>, Option<Uuid>, i32, bool) = sqlx::query_as(
         "WITH target AS (
              SELECT id, status FROM sms_jobs
              WHERE account_id = $1 AND id = $2
@@ -332,14 +409,18 @@ pub(super) async fn delete_job(
          ), deleted AS (
              DELETE FROM sms_jobs AS job USING target
              WHERE job.id = target.id AND target.status <> 'sending'
-             RETURNING target.status = 'queued' AS was_queued
+             RETURNING target.status = 'queued' AS was_queued,
+                       job.credit_balance_id, job.credits_reserved, target.status <> 'sent' AS refund
          )
-         SELECT EXISTS (SELECT 1 FROM target), (SELECT was_queued FROM deleted)",
+         SELECT EXISTS (SELECT 1 FROM target), was_queued, credit_balance_id,
+                COALESCE(credits_reserved, 0), COALESCE(refund, false)
+         FROM (VALUES (1)) AS result LEFT JOIN deleted ON true",
     )
     .bind(account_id)
     .bind(job_id)
-    .fetch_one(connection)
+    .fetch_one(&mut *connection)
     .await?;
+    adjust_reserved_credits(connection, balance_id, -held, refund).await?;
 
     Ok(match was_queued {
         Some(true) => DeleteJob::DeletedQueued,

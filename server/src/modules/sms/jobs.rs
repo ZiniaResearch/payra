@@ -189,37 +189,76 @@ pub(super) async fn update(
     Json(request): Json<UpdateJobRequest>,
 ) -> Result<StatusCode, JobWriteRejection> {
     let job_id = Uuid::parse_str(&job_id).map_err(|_| JobWriteRejection::InvalidId)?;
-    if let Some(message) = request.message.as_deref() {
-        scheduling::validate_message(message).map_err(JobWriteRejection::Invalid)?;
-    } else if request.send_at.is_none() {
+    let message = request.message.as_deref();
+    let message_parts = message
+        .map(scheduling::validate_message)
+        .transpose()
+        .map_err(JobWriteRejection::Invalid)?;
+    if message_parts.is_none() && request.send_at.is_none() {
         return Err(JobWriteRejection::Invalid("empty_sms_job_update"));
     }
 
     let unavailable = |_| JobWriteRejection::Unavailable("sms_job_edit_unavailable");
     let mut tx = begin_job_write(&pool, identity, unavailable).await?;
     let account_id = identity.account_id();
-    let (queued, send_at, send_by) = repository::lock_job_for_edit(&mut tx, account_id, job_id)
+    let job = repository::lock_job_for_edit(&mut tx, account_id, job_id)
         .await
         .map_err(unavailable)?
         .ok_or(JobWriteRejection::NotFound)?;
-    let now = Utc::now();
-    if !queued || send_by <= now {
+    if !job.queued || job.send_by <= Utc::now() {
         return Err(JobWriteRejection::NotQueued);
     }
-    let new_send_at = request.send_at.filter(|time| *time != send_at);
+    let new_send_at = request.send_at.filter(|time| *time != job.send_at);
+    // Jobs scheduled before credits were introduced have no balance to adjust.
+    let reservation_delta = message_parts
+        .filter(|_| job.credit_balance_id.is_some())
+        .map_or(0, |parts| parts - job.credits_reserved);
+    let credit_check_time = new_send_at.or((reservation_delta > 0).then_some(job.send_at));
+    let balance = if credit_check_time.is_some() {
+        match job.credit_balance_id {
+            Some(id) => repository::lock_job_credit_balance(&mut tx, id).await,
+            None => repository::lock_active_credit_balance(&mut tx, account_id).await,
+        }
+        .map_err(unavailable)?
+    } else {
+        None
+    };
+
+    let now = Utc::now();
+    if job.send_by <= now {
+        return Err(JobWriteRejection::NotQueued);
+    }
     if new_send_at.is_some_and(|time| !scheduling::has_send_lead_time(time, now)) {
         return Err(JobWriteRejection::Invalid("send_time_too_soon"));
     }
+    if let Some(send_at) = credit_check_time {
+        let balance = balance.ok_or(JobWriteRejection::Invalid("sms_credit_balance_inactive"))?;
+        scheduling::validate_credits(
+            balance.available_credits,
+            balance.expires_at,
+            reservation_delta,
+            &[send_at],
+            now,
+        )
+        .map_err(JobWriteRejection::Invalid)?;
+    }
 
-    repository::update_job(
+    repository::adjust_reserved_credits(&mut tx, job.credit_balance_id, reservation_delta, true)
+        .await
+        .map_err(unavailable)?;
+    let updated = repository::update_job(
         &mut tx,
         account_id,
         job_id,
-        request.message.as_deref(),
+        message,
         new_send_at,
+        reservation_delta,
     )
     .await
     .map_err(unavailable)?;
+    if !updated {
+        return Err(JobWriteRejection::NotQueued);
+    }
     if new_send_at.is_some() {
         repository::notify_jobs_changed(&mut tx)
             .await
