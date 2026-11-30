@@ -26,7 +26,7 @@ pub(super) async fn balance(
             )
         })?;
     let (available_credits, expires_at) =
-        balance.map_or((0, None), |(credits, expiry)| (credits, Some(expiry)));
+        balance.map_or((0, None), |(_, credits, expiry)| (credits, Some(expiry)));
 
     Ok(Json(CreditBalanceResponse {
         available_credits,

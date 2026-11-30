@@ -11,6 +11,20 @@ use crate::modules::auth::AccessIdentity;
 const SMS_GATEWAY_LOCK: i64 = i64::from_be_bytes(*b"smsclaim");
 const MAX_SAVED_RECIPIENTS: i64 = 30;
 const SEND_WINDOW_HOURS: i32 = 6;
+const ACTIVE_CREDIT_BALANCE_QUERY: &str = "SELECT id, available_credits, expires_at
+    FROM sms_credit_balances
+    WHERE account_id = $1 AND expires_at > statement_timestamp()
+    ORDER BY created_at DESC, id DESC
+    LIMIT 1";
+
+type ActiveCreditBalance = (Uuid, i32, DateTime<Utc>);
+
+/// Amount to reserve for one batch and the amount attached to each job.
+pub(super) struct CreditReservation {
+    pub(super) balance_id: Uuid,
+    pub(super) credits_per_job: i32,
+    pub(super) total_credits: i32,
+}
 
 #[derive(Serialize)]
 pub(super) struct SavedRecipient {
@@ -93,45 +107,68 @@ pub(super) async fn lock_active_session(
 pub(super) async fn find_active_credit_balance(
     pool: &PgPool,
     account_id: Uuid,
-) -> Result<Option<(i32, DateTime<Utc>)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT available_credits, expires_at FROM sms_credit_balances
-         WHERE account_id = $1 AND expires_at > statement_timestamp()
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1",
-    )
-    .bind(account_id)
-    .fetch_optional(pool)
-    .await
+) -> Result<Option<ActiveCreditBalance>, sqlx::Error> {
+    sqlx::query_as(ACTIVE_CREDIT_BALANCE_QUERY)
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await
 }
 
-pub(super) async fn insert_jobs(
+/// Locks the active balance until the scheduling transaction ends.
+pub(super) async fn lock_active_credit_balance(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+) -> Result<Option<ActiveCreditBalance>, sqlx::Error> {
+    let mut query = QueryBuilder::<Postgres>::new(ACTIVE_CREDIT_BALANCE_QUERY);
+    query.push(" FOR NO KEY UPDATE");
+    query
+        .build_query_as()
+        .bind(account_id)
+        .fetch_optional(connection)
+        .await
+}
+
+/// Inserts the complete batch and records its credits against the locked balance.
+pub(super) async fn insert_jobs_with_reservation(
     connection: &mut PgConnection,
     account_id: Uuid,
     recipient_ids: &[Uuid],
     message: &str,
     send_times: &[DateTime<Utc>],
+    reservation: CreditReservation,
 ) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "WITH selected_recipients AS (
              SELECT phone FROM sms_recipients
              WHERE account_id = $1 AND id = ANY($2::uuid[])
+         ), inserted_jobs AS (
+             INSERT INTO sms_jobs (
+                 account_id, recipient_phone, message_text, send_at, next_attempt_at, send_by,
+                 credit_balance_id, credits_reserved
+             )
+             SELECT $1, recipient.phone, $3, schedule.send_at, schedule.send_at,
+                    schedule.send_at + make_interval(hours => $5), $6, $7
+             FROM selected_recipients AS recipient
+             CROSS JOIN unnest($4::timestamptz[]) AS schedule(send_at)
+             WHERE (SELECT count(*) FROM selected_recipients) = cardinality($2::uuid[])
+             RETURNING id
+         ), reserved_balance AS (
+             UPDATE sms_credit_balances
+             SET available_credits = available_credits - $8,
+                 reserved_credits = reserved_credits + $8
+             WHERE id = $6 AND account_id = $1 AND EXISTS (SELECT 1 FROM inserted_jobs)
+             RETURNING id
          )
-         INSERT INTO sms_jobs (
-             account_id, recipient_phone, message_text, send_at, next_attempt_at, send_by
-         )
-         SELECT $1, recipient.phone, $3, schedule.send_at, schedule.send_at,
-                schedule.send_at + make_interval(hours => $5)
-         FROM selected_recipients AS recipient
-         CROSS JOIN unnest($4::timestamptz[]) AS schedule(send_at)
-         WHERE (SELECT count(*) FROM selected_recipients) = cardinality($2::uuid[])
-         RETURNING id::text",
+         SELECT inserted_jobs.id::text FROM inserted_jobs CROSS JOIN reserved_balance",
     )
     .bind(account_id)
     .bind(recipient_ids)
     .bind(message)
     .bind(send_times)
     .bind(SEND_WINDOW_HOURS)
+    .bind(reservation.balance_id)
+    .bind(reservation.credits_per_job)
+    .bind(reservation.total_credits)
     .fetch_all(connection)
     .await
 }

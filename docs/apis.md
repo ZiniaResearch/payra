@@ -65,8 +65,16 @@ message must be nonblank and fit within five encoded SMS parts. Recipient IDs
 must be unique and belong to the signed-in account. Supply one to five RFC 3339
 timestamps in distinct minutes, at least 10 minutes ahead at minute precision.
 Payra copies each contact's current number into the jobs and saves one job per
-recipient and send time. If any selected contact is unavailable, no jobs are
-saved. A successful save returns `201 Created` with `{ job_ids }`.
+recipient and send time. Each job reserves one credit per encoded SMS part.
+Payra locks the active credit balance, checks that every send time is before its
+expiry, then moves the total from available to reserved in the same transaction
+that inserts the jobs. A rejected request leaves the queue and balance intact.
+A successful save returns `201 Created` with `{ job_ids }`.
+
+Credit checks return `422 sms_credit_balance_inactive` when there is no active
+balance, `422 insufficient_sms_credits` when the total exceeds the available
+balance, or `422 send_time_outside_credit_validity` when a send time reaches or
+passes the balance expiry.
 
 `PATCH /api/sms/jobs/{job_id}` accepts `message`, `send_at`, or both. The job
 must still be queued and within its send window. The message follows the same

@@ -98,9 +98,14 @@ async fn schedule(
     Extension(identity): Extension<AccessIdentity>,
     Json(request): Json<ScheduleRequest>,
 ) -> Result<(StatusCode, Json<ScheduleResponse>), ScheduleRejection> {
-    scheduling::validate_message(&request.message).map_err(ScheduleRejection::Invalid)?;
+    let credits_per_job =
+        scheduling::validate_message(&request.message).map_err(ScheduleRejection::Invalid)?;
     let recipient_ids = parse_recipient_ids(&request.recipient_ids)?;
     validate_send_times(&request.send_times)?;
+    let total_credits = i32::try_from(recipient_ids.len() * request.send_times.len())
+        .ok()
+        .and_then(|job_count| job_count.checked_mul(credits_per_job))
+        .ok_or(ScheduleRejection::Invalid("too_many_sms_jobs"))?;
 
     let mut tx = pool.begin().await?;
     if !repository::lock_active_session(&mut tx, identity, repository::AccountLock::KeyShare)
@@ -109,6 +114,8 @@ async fn schedule(
         return Err(ScheduleRejection::InactiveSession);
     }
 
+    let account_id = identity.account_id();
+    let balance = repository::lock_active_credit_balance(&mut tx, account_id).await?;
     // Check after any lock wait so the minute-based cutoff is still current.
     let now = Utc::now();
     if request
@@ -118,13 +125,31 @@ async fn schedule(
     {
         return Err(ScheduleRejection::Invalid("send_time_too_soon"));
     }
+    let Some((balance_id, available_credits, expires_at)) =
+        balance.filter(|(_, _, expiry)| *expiry > now)
+    else {
+        return Err(ScheduleRejection::Invalid("sms_credit_balance_inactive"));
+    };
+    if request.send_times.iter().any(|&time| time >= expires_at) {
+        return Err(ScheduleRejection::Invalid(
+            "send_time_outside_credit_validity",
+        ));
+    }
+    if available_credits < total_credits {
+        return Err(ScheduleRejection::Invalid("insufficient_sms_credits"));
+    }
 
-    let job_ids = repository::insert_jobs(
+    let job_ids = repository::insert_jobs_with_reservation(
         &mut tx,
-        identity.account_id(),
+        account_id,
         &recipient_ids,
         &request.message,
         &request.send_times,
+        repository::CreditReservation {
+            balance_id,
+            credits_per_job,
+            total_credits,
+        },
     )
     .await?;
     if job_ids.is_empty() {
