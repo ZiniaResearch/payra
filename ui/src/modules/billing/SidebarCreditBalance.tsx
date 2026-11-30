@@ -10,7 +10,11 @@ const expiryDate = new Intl.DateTimeFormat("en-US", {
 
 /** Shows the current SMS credit balance above the sidebar theme control. */
 export function SidebarCreditBalance({ sessionId }: { sessionId: string }) {
-	const { data, isError } = useQuery(creditBalanceQueryOptions(sessionId));
+	const { data, isError } = useQuery({
+		...creditBalanceQueryOptions(sessionId),
+		refetchInterval: ({ state }) =>
+			state.data?.reservedCredits ? 30_000 : false,
+	});
 	const label = data ? formatCredits(data.availableCredits) : "Credits";
 	const expires = data?.expiresAt;
 	const requestStatus = isError ? "Balance unavailable" : "Loading…";

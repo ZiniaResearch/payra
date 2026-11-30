@@ -191,15 +191,19 @@ function useMessageJobMutation<TInput, TData>(
 	mutationFn: (input: TInput) => Promise<TData>,
 ) {
 	const queryClient = useQueryClient();
+	const { queryKey: balanceKey } = creditBalanceQueryOptions(sessionId);
 	return useMutation({
 		networkMode: "always",
 		retry: false,
 		gcTime: 0,
 		mutationFn,
 		onSettled: () =>
-			queryClient.invalidateQueries({
-				queryKey: messageJobsQueryKey(sessionId),
-			}),
+			Promise.all([
+				queryClient.invalidateQueries({
+					queryKey: messageJobsQueryKey(sessionId),
+				}),
+				queryClient.invalidateQueries({ queryKey: balanceKey, exact: true }),
+			]),
 	});
 }
 
@@ -311,6 +315,12 @@ export function messageJobEditFeedback(error: unknown) {
 			};
 		case "send_time_too_soon":
 			return { message: "Choose a send time at least 10 minutes ahead." };
+		case "send_time_outside_credit_validity":
+			return { message: "Choose a time before your credits expire." };
+		case "sms_credit_balance_inactive":
+			return { message: "There’s no active credit balance for this edit." };
+		case "insufficient_sms_credits":
+			return { message: "Not enough credits to make this message longer." };
 		case "message_too_long":
 			return { message: SMS_PART_LIMIT_MESSAGE };
 		case "invalid_message":

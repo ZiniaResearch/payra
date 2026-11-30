@@ -22,21 +22,30 @@ function parseCreditBalance(response: unknown) {
 		typeof response === "object" &&
 		response !== null &&
 		"available_credits" in response &&
+		"reserved_credits" in response &&
 		"expires_at" in response
 	) {
-		const { available_credits: availableCredits, expires_at: expiresAt } =
-			response;
+		const {
+			available_credits: availableCredits,
+			reserved_credits: reservedCredits,
+			expires_at: expiresAt,
+		} = response;
 		if (
-			typeof availableCredits === "number" &&
-			Number.isSafeInteger(availableCredits) &&
-			availableCredits >= 0 &&
-			((expiresAt === null && availableCredits === 0) ||
+			isCreditCount(availableCredits) &&
+			isCreditCount(reservedCredits) &&
+			((expiresAt === null &&
+				availableCredits === 0 &&
+				reservedCredits === 0) ||
 				(typeof expiresAt === "string" &&
 					Number.isFinite(Date.parse(expiresAt))))
 		) {
-			return { availableCredits, expiresAt };
+			return { availableCredits, reservedCredits, expiresAt };
 		}
 	}
 
 	throw new Error("Invalid SMS credit balance response.");
+}
+
+function isCreditCount(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
