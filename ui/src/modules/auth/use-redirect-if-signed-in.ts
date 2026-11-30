@@ -1,11 +1,23 @@
-import { useRouter } from "@tanstack/react-router";
+import { redirect, useRouter } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { loadBrowserSession } from "./browser-key-store";
 import { AUTH_CHANNEL, type SessionStartedNotice } from "./session-events";
 
-export function useRedirectIfSignedIn() {
+/** Redirects signed-in browsers away from public routes before rendering them. */
+export async function redirectIfSignedInBeforeLoad() {
+	if (import.meta.env.SSR) return { checkedSignedOut: false };
+
+	const session = await loadBrowserSession().catch(() => undefined);
+	if (session) {
+		throw redirect({ to: "/messages/new", replace: true });
+	}
+
+	return { checkedSignedOut: true };
+}
+
+export function useRedirectIfSignedIn(initiallyVerified = false) {
 	const router = useRouter();
-	const [canShowPage, setCanShowPage] = useState(false);
+	const [canShowPage, setCanShowPage] = useState(initiallyVerified);
 
 	useEffect(() => {
 		let active = true;
