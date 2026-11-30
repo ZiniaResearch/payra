@@ -157,9 +157,10 @@ function TimeColumn({
 			if (!list || !option) return;
 			const optionTop = option.offsetTop;
 			const optionBottom = optionTop + option.offsetHeight;
+			const topInset = list.scrollTop > 0 ? SCROLL_FADE_DISTANCE : 0;
 			const isVisible =
-				optionBottom > list.scrollTop &&
-				optionTop < list.scrollTop + list.clientHeight;
+				optionTop >= list.scrollTop + topInset &&
+				optionBottom <= list.scrollTop + list.clientHeight;
 			if (isVisible) return;
 			// Leave room below the selected option for the next available values.
 			list.scrollTop = Math.max(0, optionTop - SCROLL_FADE_DISTANCE);
