@@ -2,7 +2,6 @@ import {
 	RiGithubLine,
 	RiInstagramLine,
 	RiLoginCircleLine,
-	RiSendPlaneFill,
 	RiTwitterXLine,
 } from "@remixicon/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -12,6 +11,7 @@ import { Chip } from "@/components/base/badges/chip";
 import { ButtonLink } from "@/components/base/buttons/button";
 import { Divider } from "@/components/base/divider/divider";
 import { DirectionProvider } from "@/components/foundations/direction/direction";
+import { PayraLogo } from "@/shared/components/PayraLogo";
 import { HowItWorksBento } from "./HowItWorksBento";
 import { SchedulePreview } from "./SchedulePreview";
 import "./landing.css";
@@ -47,20 +47,18 @@ export function LandingPage() {
 					className="landing-atmosphere pointer-events-none absolute inset-x-0 top-0 -z-10 h-144 sm:h-160"
 				/>
 				<header className="mx-auto max-w-7xl px-5 pt-4 sm:px-8 sm:pt-5 xl:px-0">
-					<div className="flex min-h-14 items-center gap-3 sm:gap-8">
+					<div className="grid min-h-14 grid-cols-[1fr_auto] items-center gap-3 sm:grid-cols-[1fr_auto_1fr] sm:gap-8">
 						<a
 							href="/"
 							onClick={handleRouteClick("/")}
-							className="flex shrink-0 items-center gap-2 rounded-lg text-headline-semibold outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+							className="flex shrink-0 items-center gap-2 justify-self-start rounded-lg text-headline-semibold outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
 						>
-							<span className="grid size-8 place-items-center rounded-lg bg-linear-to-b from-accent-500 to-accent-700 text-text-white shadow-card">
-								<RiSendPlaneFill aria-hidden className="size-4.5" />
-							</span>
+							<PayraLogo className="size-8 rounded-lg shadow-card" />
 							Payra
 						</a>
 						<nav
 							aria-label="Main navigation"
-							className="hidden items-center gap-6 sm:flex"
+							className="hidden items-center gap-6 justify-self-center sm:flex"
 						>
 							<a href="#preview" className={navLinkClass}>
 								Product
@@ -69,7 +67,7 @@ export function LandingPage() {
 								How it works
 							</a>
 						</nav>
-						<div className="ms-auto flex shrink-0 items-center gap-2">
+						<div className="flex shrink-0 items-center gap-2 justify-self-end">
 							<ButtonLink
 								href="/login"
 								onClick={handleRouteClick("/login")}
@@ -133,9 +131,7 @@ export function LandingPage() {
 									onClick={handleRouteClick("/")}
 									className="flex w-fit items-center gap-2 rounded-lg text-headline-semibold outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
 								>
-									<span className="grid size-7 place-items-center rounded-lg bg-linear-to-b from-accent-500 to-accent-700 text-text-white shadow-card">
-										<RiSendPlaneFill aria-hidden className="size-4" />
-									</span>
+									<PayraLogo className="size-7 rounded-lg shadow-card" />
 									Payra
 								</a>
 								<p className="text-body-2-regular text-text-secondary">

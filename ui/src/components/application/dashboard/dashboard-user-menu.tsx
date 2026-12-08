@@ -151,6 +151,7 @@ export function DashboardUserMenu({
 	collapsed = false,
 	suppressHover = false,
 	onHoverSuppressionEnd,
+	avatar,
 	avatarClassName,
 	name = "Mertcan Esmergul",
 	initials = "M",
@@ -161,6 +162,7 @@ export function DashboardUserMenu({
 	suppressHover?: boolean;
 	/** Re-arms hover after the pointer fully leaves the trigger. */
 	onHoverSuppressionEnd?: () => void;
+	avatar?: ReactNode;
 	avatarClassName?: string;
 	name?: string;
 	initials?: string;
@@ -208,12 +210,14 @@ export function DashboardUserMenu({
 					collapsed && "w-9 justify-center gap-0 before:-inset-x-[3px]",
 				)}
 			>
-				<Avatar
-					size="md"
-					color="neutral"
-					initials={initials}
-					className={avatarClassName}
-				/>
+				{avatar ?? (
+					<Avatar
+						size="md"
+						color="neutral"
+						initials={initials}
+						className={avatarClassName}
+					/>
+				)}
 				<Collapsible collapsed={collapsed}>
 					<span className="flex items-center gap-0.5">
 						<span className="truncate text-body-medium text-text-primary">

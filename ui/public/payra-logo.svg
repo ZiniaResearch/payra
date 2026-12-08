@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Payra">
+  <defs>
+    <clipPath id="payra-logo-clip">
+      <rect width="512" height="512" rx="116" />
+    </clipPath>
+
+    <linearGradient id="payra-logo-bird" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+
+    <clipPath id="payra-logo-bird-clip">
+      <path d="M -128 360 C -114 210, -98 70, -98 -32 A 98 98 0 0 1 98 -32 C 98 70, 114 210, 132 360 Z" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#payra-logo-clip)">
+    <rect width="512" height="512" fill="#FFFFFF" />
+
+    <g transform="translate(302, 272) rotate(-26)">
+      <path d="M -128 360 C -114 210, -98 70, -98 -32 A 98 98 0 0 1 98 -32 C 98 70, 114 210, 132 360 Z" fill="url(#payra-logo-bird)" />
+
+      <g clip-path="url(#payra-logo-bird-clip)">
+        <path d="M -125 112 Q 0 144 125 112" fill="none" stroke="#93C5FD" stroke-opacity="0.35" stroke-width="24" />
+        <path d="M -128 148 Q 0 180 128 148" fill="none" stroke="#93C5FD" stroke-opacity="0.2" stroke-width="10" />
+      </g>
+
+      <circle cx="-88" cy="-28" r="39" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="7" />
+      <circle cx="-95" cy="-31" r="19" fill="#0F172A" />
+      <circle cx="-101" cy="-37" r="5.5" fill="#FFFFFF" />
+
+      <circle cx="88" cy="-28" r="39" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="7" />
+      <circle cx="81" cy="-31" r="19" fill="#0F172A" />
+      <circle cx="75" cy="-37" r="5.5" fill="#FFFFFF" />
+
+      <path d="M -28 -6 L 28 -6 L 5 40 Q 0 48 -5 40 Z" fill="#BFDBFE" />
+      <path d="M 0 -6 L 28 -6 L 5 40 Q 2.5 44 0 44 Z" fill="#93C5FD" />
+
+      <path d="M -34 -3 Q 0 -17 34 -3" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" />
+    </g>
+  </g>
+</svg>

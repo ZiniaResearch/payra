@@ -28,7 +28,21 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 				content: "width=device-width, initial-scale=1",
 			},
 			{
-				title: "TanStack Start Starter",
+				title: "Payra",
+			},
+		],
+		links: [
+			{
+				rel: "icon",
+				type: "image/svg+xml",
+				href: "/payra-logo.svg",
+				media: "(prefers-color-scheme: light)",
+			},
+			{
+				rel: "icon",
+				type: "image/svg+xml",
+				href: "/payra-logo-dark.svg",
+				media: "(prefers-color-scheme: dark)",
 			},
 		],
 	}),

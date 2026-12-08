@@ -8,6 +8,7 @@ import {
 	redirectIfSignedInBeforeLoad,
 	useRedirectIfSignedIn,
 } from "@/modules/auth/use-redirect-if-signed-in";
+import { PayraLogo } from "@/shared/components/PayraLogo";
 
 export const Route = createFileRoute("/login")({
 	beforeLoad: redirectIfSignedInBeforeLoad,
@@ -44,7 +45,11 @@ function RouteComponent() {
 				onClick={goHome}
 				className="absolute top-6 start-6"
 			/>
-			<AuthCard title="Sign in to Payra" description={null}>
+			<AuthCard
+				title="Sign in to Payra"
+				description={null}
+				logo={<PayraLogo className="size-10 rounded-xl shadow-card" />}
+			>
 				<GoogleSignInButton />
 			</AuthCard>
 		</main>

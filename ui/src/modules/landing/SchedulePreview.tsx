@@ -20,6 +20,7 @@ import { MessagesList } from "@/modules/messages/MessagesPage";
 import { ScheduleMessageForm } from "@/modules/messages/ScheduleMessagePage";
 import { SCHEDULE_TIME_ZONE } from "@/modules/messages/schedule-time-zone";
 import { SmsRequestContext } from "@/modules/messages/sms-request";
+import { PayraLogo } from "@/shared/components/PayraLogo";
 import { createDemoSmsWorkspace } from "./demo-sms-workspace";
 
 const demoSession = "landing-demo";
@@ -145,17 +146,25 @@ function PreviewWorkspace({
 					items={demoNavigation}
 					onNavigate={changeView}
 					renderUserMenu={(props) => (
-						<DashboardUserMenu {...props} name="Payra" initials="P">
+						<DashboardUserMenu
+							{...props}
+							name="Payra"
+							initials="P"
+							avatar={<PayraLogo className="size-8 rounded-full shadow-xs" />}
+						>
 							<p className="p-3 text-body-regular text-text-secondary">
 								Sample workspace
 							</p>
 						</DashboardUserMenu>
 					)}
 					renderTeamMenu={(props) => (
-						<DashboardTeamMenu {...props} name="Ivan" email="ivan@example.com">
-							<p className="p-3 text-body-regular text-text-secondary">
-								Sample account
-							</p>
+						<DashboardTeamMenu
+							{...props}
+							name="Ivan"
+							email="ivan@example.com"
+							footer={null}
+						>
+							<span className="sr-only">Ivan</span>
 						</DashboardTeamMenu>
 					)}
 					beforeThemeToggle={

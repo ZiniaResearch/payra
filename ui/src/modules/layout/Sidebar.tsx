@@ -3,6 +3,7 @@ import { DashboardSidebar } from "@/components/application/dashboard/dashboard-s
 import { DashboardUserMenu } from "@/components/application/dashboard/dashboard-user-menu";
 import { AccountMenu } from "@/modules/auth/AccountMenu";
 import { SidebarCreditBalance } from "@/modules/billing/SidebarCreditBalance";
+import { PayraLogo } from "@/shared/components/PayraLogo";
 
 import { sidebarNavigation } from "./sidebar-navigation";
 
@@ -20,7 +21,12 @@ export function Sidebar({ sessionId }: { sessionId: string | undefined }) {
 			selected={pathname}
 			onNavigate={(href) => void navigate({ to: href })}
 			renderUserMenu={(props) => (
-				<DashboardUserMenu {...props} name="Payra" initials="P">
+				<DashboardUserMenu
+					{...props}
+					name="Payra"
+					initials="P"
+					avatar={<PayraLogo className="size-8 rounded-full shadow-xs" />}
+				>
 					<p className="p-3 text-body-regular text-text-secondary">
 						Workspace management is not available yet.
 					</p>
